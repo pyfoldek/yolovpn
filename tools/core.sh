@@ -15,7 +15,7 @@ for arch in amd64 arm64; do
   gzip -9nc "$out/$arch" > "$assets/$arch"
 done &
 gomobile bind -target "${YOLO_TARGET:-android/arm64}" -androidapi 29 -javapkg org.pyfold.yolo.core -trimpath \
-  -ldflags '-s -w -extldflags=-Wl,-z,max-page-size=16384' -o "$out/core.aar" ./mobile
+  -ldflags '-checklinkname=0 -s -w -extldflags=-Wl,-z,max-page-size=16384' -o "$out/core.aar" ./mobile
 wait
 unzip -qo "$out/core.aar" -d "$out/aar"
 cp "$out/aar/classes.jar" "$root/tunnel/libs/core.jar"
