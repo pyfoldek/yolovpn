@@ -102,6 +102,7 @@ type place struct {
 type resolver struct {
 	conf   DNSConfig
 	backup *DNSConfig
+	traps  bool
 	down   time.Time // until then the spare one is asked
 	mu     sync.Mutex
 	cache  map[string]cached
@@ -136,7 +137,17 @@ func (r *resolver) answer(ctx context.Context, g *group, query []byte, blocked f
 	question := q.Question[0]
 	name := strings.ToLower(strings.TrimSuffix(question.Name, "."))
 	if blocked(name) {
-		return empty(q, dns.RcodeNameError), name, true
+		if !r.traps {
+			return empty(q, dns.RcodeNameError), name, true
+		}
+		m := new(dns.Msg)
+		m.SetReply(q)
+		m.RecursionAvailable = true
+		if question.Qtype == dns.TypeA {
+			m.Answer = []dns.RR{&dns.A{Hdr: dns.RR_Header{Name: question.Name, Rrtype: dns.TypeA, Class: dns.ClassINET, Ttl: 300}, A: trapAddr.AsSlice()}}
+		}
+		b, _ := m.Pack()
+		return b, name, true
 	}
 	if question.Qtype == dns.TypeAAAA {
 		// there is no IPv6 in the tunnel, so nobody has to try it

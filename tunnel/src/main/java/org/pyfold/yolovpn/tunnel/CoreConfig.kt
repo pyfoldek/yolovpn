@@ -15,9 +15,13 @@ val json = Json {
 }
 
 /** The settings as the core wants them. [uid] finds the app of a package, null if it is not installed. */
-fun Settings.toCore(network: String = "", lessons: JsonObject? = null, uid: (String) -> Int?): String = buildJsonObject {
+fun Settings.toCore(network: String = "", lessons: JsonObject? = null, panic: Boolean = false, uid: (String) -> Int?): String = buildJsonObject {
     put("servers", buildJsonArray { servers.forEach { add(json.encodeToJsonElement(Server.serializer(), it)) } })
     put("rooms", buildJsonArray {
+        if (panic) add(buildJsonObject {
+            put("id", "panic")
+            put("kind", Room.BLOCK)
+        })
         rooms.forEach { r ->
             add(buildJsonObject {
                 put("id", r.id)
@@ -31,8 +35,11 @@ fun Settings.toCore(network: String = "", lessons: JsonObject? = null, uid: (Str
             })
         }
     })
-    put("apps", JsonObject(apps.entries.mapNotNull { (p, room) -> uid(p)?.let { it.toString() to JsonPrimitive(room) } }.toMap()))
-    put("default", home)
+    // in a panic everything is cut off but the chosen apps, which stay where they are
+    val placed = if (panic) panicAllow.associateWith { apps[it] ?: home } else apps
+    put("apps", JsonObject(placed.entries.mapNotNull { (p, room) -> uid(p)?.let { it.toString() to JsonPrimitive(room) } }.toMap()))
+    put("default", if (panic) "panic" else home)
+    put("traps", traps)
     put("dns", buildJsonObject {
         put("address", dns.address)
         put("name", dns.name)
@@ -54,7 +61,7 @@ fun Settings.toCore(network: String = "", lessons: JsonObject? = null, uid: (Str
 }.toString()
 
 /** Apps that go past the tunnel altogether, at the full speed of the network. */
-fun Settings.outside(): Set<String> {
+fun Settings.outside(panic: Boolean = false): Set<String> {
     val direct = rooms.filter { it.kind == Room.DIRECT }.map { it.id }.toSet()
-    return apps.filterValues { it in direct }.keys
+    return apps.filter { (p, room) -> room in direct && (!panic || p in panicAllow) }.keys
 }

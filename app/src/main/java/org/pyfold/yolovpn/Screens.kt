@@ -98,7 +98,7 @@ fun Screens(ui: Ui, model: Model, pending: String?, imported: () -> Unit, outsid
             label = "screen",
         ) { at ->
             when (at) {
-                "HOME" -> HomeScreen(ui, outside::power, { page = "settings" }, { tab = it }, model::check, outside::vpnSettings)
+                "HOME" -> HomeScreen(ui, outside::power, { page = "settings" }, { tab = it }, model::check, outside::vpnSettings, outside::panic)
                 "ROOMS" -> RoomsScreen(ui, model::move) { r -> model.change { s -> s.copy(rooms = s.rooms.map { if (it.id == r.id) r else it }) } }
                 "XRAY" -> XrayScreen(ui, model::clearFlows) { host, block ->
                     model.change { s ->

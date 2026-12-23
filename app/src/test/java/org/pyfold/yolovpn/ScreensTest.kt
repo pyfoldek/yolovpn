@@ -68,6 +68,7 @@ class ScreensTest {
     )
 
     private val outside = object : Outside {
+        override fun panic() = Unit
         override fun power() = Unit
         override fun scan() = Unit
         override fun file() = Unit

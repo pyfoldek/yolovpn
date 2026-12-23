@@ -358,6 +358,15 @@ func run() error {
 	defer u.Close()
 	_ = u.SetReadBuffer(4 << 20)
 	_ = u.SetWriteBuffer(4 << 20)
+	at := &net.UDPAddr{Port: core.CallPort}
+	if ip := net.ParseIP(c.Host); ip != nil && local(ip) {
+		at.IP = ip
+	}
+	// calls are one way in of several, without the port the others go on
+	if calls, err := net.ListenUDP("udp4", at); err == nil {
+		defer calls.Close()
+		go server.ServeCall(calls, c.AWGPort)
+	}
 	go h.Serve(l)
 	go h.ServeUDP(u)
 	go h.Watch()

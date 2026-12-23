@@ -107,6 +107,10 @@ class Hub(private val context: Context) {
         disk.launch { context.startForegroundService(Intent(context, TunnelService::class.java)) }
     }
 
+    fun panic() {
+        disk.launch { context.startForegroundService(Intent(context, TunnelService::class.java).setAction(TunnelService.PANIC)) }
+    }
+
     fun stop() {
         context.startService(Intent(context, TunnelService::class.java).setAction(TunnelService.STOP))
     }
@@ -115,10 +119,11 @@ class Hub(private val context: Context) {
 /** For the tile, the widget and the shortcut: asks for the permission if it is not there yet. */
 class SwitchActivity : Activity() {
     private var asked = false
+    private val forPanic get() = intent?.getBooleanExtra("panic", false) == true
     private val line = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, service: IBinder) {
             val s = runCatching { json.decodeFromString(TunnelState.serializer(), ITunnel.Stub.asInterface(service).state()) }.getOrDefault(TunnelState())
-            if (s.phase != Phase.OFF && s.phase != Phase.FAIL) {
+            if (!forPanic && s.phase != Phase.OFF && s.phase != Phase.FAIL) {
                 hub.stop()
                 done(Phase.OFF)
                 return
@@ -147,6 +152,11 @@ class SwitchActivity : Activity() {
     }
 
     private fun begin() {
+        if (forPanic) {
+            hub.panic()
+            finish()
+            return
+        }
         if (hub.settings.value.servers.isEmpty()) {
             startActivity(Intent(this, MainActivity::class.java))
             finish()

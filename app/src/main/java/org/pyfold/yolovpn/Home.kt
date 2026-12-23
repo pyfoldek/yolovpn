@@ -34,18 +34,22 @@ fun roomIcon(name: String) = when (name) {
 fun kindName(kind: String) = when (kind) {
     "awg" -> "AmneziaWG"
     "xray" -> "Reality"
+    "call" -> "Под звонок"
     else -> ""
 }
 
 @Composable
-fun HomeScreen(ui: Ui, onPower: () -> Unit, onSettings: () -> Unit, onTab: (Tab) -> Unit, onCheck: () -> Unit, onVpnSettings: () -> Unit) {
+fun HomeScreen(ui: Ui, onPower: () -> Unit, onSettings: () -> Unit, onTab: (Tab) -> Unit, onCheck: () -> Unit, onVpnSettings: () -> Unit, onPanic: () -> Unit = {}) {
     val c = MaterialTheme.colorScheme
     val t = ui.tunnel
     val on = t.phase == Phase.ON
     val link = t.core.rooms[ui.settings.home]
     val server = ui.settings.servers.firstOrNull { it.id == link?.server }
     var report by remember { mutableStateOf(false) }
-    Page("YoloVPN", actions = { RoundButton(D.drawable.ic_settings, "Настройки", onClick = onSettings) }) {
+    Page("YoloVPN", actions = {
+        RoundButton(D.drawable.ic_warning, if (t.panic) "Вернуть сеть" else "Паника: отрезать сеть", color = if (t.panic) c.error else c.surfaceContainerHigh, onClick = onPanic)
+        RoundButton(D.drawable.ic_settings, "Настройки", onClick = onSettings)
+    }) {
         item(key = "power") {
             Column(Modifier.fillMaxWidth().padding(vertical = LocalForm.current.space(10)), horizontalAlignment = Alignment.CenterHorizontally) {
                 val figure = when (t.phase) {
@@ -81,6 +85,7 @@ fun HomeScreen(ui: Ui, onPower: () -> Unit, onSettings: () -> Unit, onTab: (Tab)
                 }
                 Text(
                     when {
+                        t.panic -> "Паника: сеть только у выбранных приложений"
                         ui.settings.servers.isEmpty() -> "Добавь сервер, и можно включать"
                         on && server != null -> server.name + " · " + kindName(link?.kind.orEmpty()) + " · " + link?.ping + " мс" + (if (link?.second == true) " · две сети" else "") + (if (t.core.spare) " · запасной DNS" else "")
                         t.phase == Phase.PAUSED -> "Для этой сети задана пауза"

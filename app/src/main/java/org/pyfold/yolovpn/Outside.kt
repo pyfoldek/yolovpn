@@ -63,6 +63,40 @@ class TileService : android.service.quicksettings.TileService() {
     }
 }
 
+class PanicTile : android.service.quicksettings.TileService() {
+    private var scope: CoroutineScope? = null
+
+    override fun onStartListening() {
+        hub.bind()
+        scope = CoroutineScope(Job() + Dispatchers.Main).also { s ->
+            s.launch {
+                hub.state.collect {
+                    val t = qsTile ?: return@collect
+                    t.state = if (it.panic) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
+                    t.subtitle = if (it.panic) "Сеть отрезана" else "Отрезать сеть"
+                    t.updateTile()
+                }
+            }
+        }
+    }
+
+    override fun onStopListening() {
+        scope?.cancel()
+        if (scope != null) hub.unbind()
+        scope = null
+    }
+
+    override fun onClick() = unlockAndRun {
+        val i = Intent(this, SwitchActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("panic", true)
+        if (Build.VERSION.SDK_INT >= 34) {
+            startActivityAndCollapse(PendingIntent.getActivity(this, 3, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        } else {
+            @Suppress("DEPRECATION", "StartActivityAndCollapseDeprecated")
+            startActivityAndCollapse(i)
+        }
+    }
+}
+
 class Widget : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         refresh(context, context.hub.state.value.phase)

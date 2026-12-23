@@ -52,7 +52,7 @@ fun SettingsScreen(ui: Ui, back: () -> Unit, open: (String) -> Unit) {
 }
 
 object BuildConfigVersion {
-    const val name = "0.2.0"
+    const val name = "0.3.0"
 }
 
 @Composable
@@ -149,6 +149,7 @@ fun PrivacyScreen(ui: Ui, change: ((Settings) -> Settings) -> Unit, outside: Out
         item {
             Group {
                 Toggle("Останавливать трекеры", s.trackers, "Известные сети слежки и рекламы", D.drawable.ic_shield) { v -> change { it.copy(trackers = v) } }
+                Toggle("Ловушки", s.traps, "Трекеру отвечает пустышка, а не ошибка. Если приложение стало тормозить на запуске, выключи", D.drawable.ic_radiology) { v -> change { it.copy(traps = v) } }
                 Toggle("Скрывать экран", s.secureScreen, "Без снимков и превью в недавних", D.drawable.ic_visibility_off) { v -> change { it.copy(secureScreen = v) } }
                 Toggle("Прятать имя сервера", s.hideNotification, "В уведомлении будет только состояние", D.drawable.ic_lock) { v -> change { it.copy(hideNotification = v) } }
                 Line("Блокировать сеть без VPN", text = "Открыть настройки Android", icon = D.drawable.ic_gpp_maybe, onClick = outside::vpnSettings)
@@ -160,6 +161,7 @@ fun PrivacyScreen(ui: Ui, change: ((Settings) -> Settings) -> Unit, outside: Out
                 Toggle("Запасной DNS", s.spareDns, Dns.spare(s.dns).title + " через туннель, если основной молчит", D.drawable.ic_refresh) { v -> change { it.copy(spareDns = v) } }
             }
         }
+        item { PanicGroup(ui, change) }
         item {
             Group(title = "Свои запреты") {
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -186,6 +188,34 @@ fun PrivacyScreen(ui: Ui, change: ((Settings) -> Settings) -> Unit, outside: Out
 }
 
 @Composable
+private fun PanicGroup(ui: Ui, change: ((Settings) -> Settings) -> Unit) {
+    val s = ui.settings
+    var picking by remember { mutableStateOf(false) }
+    Group(title = "Паника") {
+        Toggle("Встряхнуть телефон", s.shake, "Три резких встряхивания при включённом VPN и экране. Повторно вернёт сеть", D.drawable.ic_warning) { v -> change { it.copy(shake = v) } }
+        for (p in s.panicAllow) {
+            val title = ui.apps.firstOrNull { it.name == p }?.title ?: p
+            Line(title, text = "Остаётся с сетью", lead = { AppIcon(p) }) {
+                RoundButton(D.drawable.ic_close, "Убрать $title", color = MaterialTheme.colorScheme.surfaceContainerHighest) { change { it.copy(panicAllow = it.panicAllow - p) } }
+            }
+        }
+        Line("Кому оставить сеть", text = if (s.panicAllow.isEmpty()) "Сейчас никому" else "Добавить приложение", icon = D.drawable.ic_add, onClick = { picking = true })
+    }
+    if (picking) Sheet("Оставить сеть", { picking = false }) {
+        var query by remember { mutableStateOf("") }
+        Field(query, "Найти приложение", icon = D.drawable.ic_search) { query = it }
+        Group {
+            for (a in ui.apps.filter { it.name !in s.panicAllow && it.title.contains(query.trim(), ignoreCase = true) }.take(30)) {
+                Line(a.title, lead = { AppIcon(a.name) }, onClick = {
+                    change { it.copy(panicAllow = it.panicAllow + a.name) }
+                    picking = false
+                })
+            }
+        }
+    }
+}
+
+@Composable
 fun NetworkScreen(ui: Ui, change: ((Settings) -> Settings) -> Unit, back: () -> Unit) {
     val s = ui.settings
     val here = ui.tunnel.networkPrint
@@ -195,6 +225,7 @@ fun NetworkScreen(ui: Ui, change: ((Settings) -> Settings) -> Unit, back: () -> 
             Group(title = "Какой путь пробовать первым") {
                 Pick("Сам решай", s.prefer == "auto", "Помнит, что работает в каждой сети, и меняет маскировку на ходу", D.drawable.ic_tune) { change { it.copy(prefer = "auto") } }
                 Pick("Незаметный", s.prefer == "stealth", "Reality, для сетей с жёсткими блокировками", D.drawable.ic_visibility_off) { change { it.copy(prefer = "stealth") } }
+                Pick("Под звонок", s.prefer == "call", "Пакеты начинаются как у видеозвонка. Только со своим сервером, помогает не везде", D.drawable.ic_signal_cellular_alt) { change { it.copy(prefer = "call") } }
             }
         }
         item {

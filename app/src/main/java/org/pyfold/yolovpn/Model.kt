@@ -159,6 +159,7 @@ class Model(app: Application) : AndroidViewModel(app) {
 
     fun start() = hub.start()
     fun stop() = hub.stop()
+    fun panic() = hub.panic()
     fun change(f: (Settings) -> Settings) = hub.change(f)
     fun say(text: String) = own.update { it.copy(message = text) }
 

@@ -22,6 +22,11 @@ data class Settings(
     /** the second network next to Wi-Fi: off, guard, sum */
     val twin: String = "off",
     val spareDns: Boolean = true,
+    /** trackers get an empty answer instead of "no such name" */
+    val traps: Boolean = false,
+    /** packages that keep the network in a panic */
+    val panicAllow: List<String> = emptyList(),
+    val shake: Boolean = false,
     val pauseOnMobile: Boolean = false,
     val trusted: List<Trusted> = emptyList(),
     val subscriptions: List<String> = emptyList(),
@@ -106,6 +111,7 @@ data class TunnelState(
     val networkPrint: String = "",
     val lockdown: Boolean = false,
     val alwaysOn: Boolean = false,
+    val panic: Boolean = false,
     val core: CoreState = CoreState(),
 )
 

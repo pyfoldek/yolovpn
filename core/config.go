@@ -15,7 +15,9 @@ type Config struct {
 	Block    []string          `json:"block"`            // domains, with everything under them
 	Allow    []string          `json:"allow"`            // exceptions
 	Trackers bool              `json:"trackers"`
-	// Prefer is "auto", "speed" (AmneziaWG first) or "stealth" (Reality first).
+	// Traps answers for blocked names instead of denying that they exist.
+	Traps bool `json:"traps,omitempty"`
+	// Prefer is "auto", "speed" (AmneziaWG first), "stealth" (Reality first) or "call".
 	Prefer string `json:"prefer"`
 	// Network and Lessons are read once, at the start: where the phone is and what has worked in which network.
 	Network string                       `json:"network,omitempty"`

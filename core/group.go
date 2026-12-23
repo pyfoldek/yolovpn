@@ -41,6 +41,7 @@ type group struct {
 	dns        DNSConfig
 	backup     *DNSConfig
 	memory     *memory
+	call       bool
 	stealth    bool
 	candidates []candidate
 	open       func(candidate, int) (Link, error)
@@ -70,7 +71,7 @@ type group struct {
 }
 
 func newGroup(name string, c *Config, m *memory, stealth bool, cs []candidate, open func(candidate, int) (Link, error), changed func()) *group {
-	g := &group{name: name, dns: c.DNS, backup: c.Backup, memory: m, streams: map[*Stream]struct{}{}, again: make(chan struct{}, 1), stealth: stealth, candidates: cs, open: open, changed: changed,
+	g := &group{name: name, dns: c.DNS, backup: c.Backup, memory: m, streams: map[*Stream]struct{}{}, again: make(chan struct{}, 1), stealth: stealth, call: c.Prefer == "call", candidates: cs, open: open, changed: changed,
 		ready: make(chan struct{}), pings: map[string]int{}, suspect: make(chan struct{}, 1)}
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	return g
@@ -170,7 +171,7 @@ func (g *group) probe(ctx context.Context, l Link, limit time.Duration) (time.Du
 // learned moves to the way that is known to work in the network of now.
 func (g *group) learned() {
 	a := g.cur.Load()
-	if a == nil || g.stealth {
+	if a == nil || g.stealth || g.call {
 		return
 	}
 	if l, ok := g.memory.lesson(a.server.ID); ok && l.Kind != a.kind() {
@@ -203,18 +204,29 @@ func (g *group) race() bool {
 	results := make(chan result, len(g.candidates))
 	limit := make(chan struct{}, 8)
 	preferred := func(c candidate) bool {
+		if g.call {
+			return c.kind() == "call"
+		}
 		if l, ok := g.memory.lesson(c.server.ID); ok && !g.stealth {
 			return c.kind() == l.Kind
 		}
-		return (c.kind() == "xray") == g.stealth
+		if g.stealth {
+			return c.kind() == "xray"
+		}
+		return c.kind() == "awg"
 	}
 	mixed := slices.ContainsFunc(g.candidates, preferred)
 	for _, c := range g.candidates {
 		go func() {
 			// what is preferred gets a head start
 			if mixed && !preferred(c) {
+				start := 700 * time.Millisecond
+				if c.kind() == "call" {
+					// the last resort
+					start = 1800 * time.Millisecond
+				}
 				select {
-				case <-time.After(700 * time.Millisecond):
+				case <-time.After(start):
 				case <-ctx.Done():
 				}
 			}
@@ -308,7 +320,7 @@ loop:
 	}
 	if best != nil {
 		g.tries.Store(0)
-		if !g.stealth {
+		if !g.stealth && !g.call {
 			g.memory.learn(best.server.ID, best.kind(), best.mask)
 		}
 		go g.detect(best)

@@ -86,6 +86,8 @@ type Engine struct {
 	updating sync.Mutex
 	memory   *memory
 	second   bool
+	traps    atomic.Int32
+	conns    map[net.Conn]int // of the apps, with their uid
 }
 
 func ParseConfig(s string) (*Config, error) {
@@ -103,7 +105,7 @@ func ParseConfig(s string) (*Config, error) {
 }
 
 func New(tun xtun.Tun, c *Config, p Platform) (*Engine, error) {
-	e := &Engine{platform: p, flows: map[flowKey]*Flow{}, memory: &memory{lessons: map[string]map[string]Lesson{}}}
+	e := &Engine{platform: p, flows: map[flowKey]*Flow{}, conns: map[net.Conn]int{}, memory: &memory{lessons: map[string]map[string]Lesson{}}}
 	if e.memory.net = c.Network; c.Lessons != nil {
 		e.memory.lessons = c.Lessons
 	}
@@ -154,8 +156,10 @@ func signature(cs []candidate, c *Config, extra string) string {
 func (e *Engine) Update(c *Config) {
 	e.updating.Lock()
 	defer e.updating.Unlock()
+	withCall(c)
 	old := e.routes.Load()
 	r := &routes{conf: c, rooms: map[string]*room{}, groups: map[string]*group{}, apps: map[int]string{}, filter: newFilter(c), dns: newResolver(c.DNS, c.Backup)}
+	r.dns.traps = c.Traps
 	var fresh []*group
 	take := func(sig string, make func() *group) *group {
 		if g := r.groups[sig]; g != nil {
@@ -183,6 +187,9 @@ func (e *Engine) Update(c *Config) {
 				l := k.server.Links[k.link]
 				if _, own := k.server.token(); own {
 					l = disguise(l, mask)
+				}
+				if l.Kind == "call" && l.AWG != nil {
+					return newAWG(l.AWG, func(context.Context) (net.PacketConn, error) { return dialCall() })
 				}
 				if l.Kind == "awg" && l.AWG != nil {
 					return newAWG(l.AWG, nil)
@@ -258,6 +265,7 @@ func (e *Engine) Update(c *Config) {
 		g.setSecond(e.second)
 	}
 	e.routes.Store(r)
+	e.cutBlocked(r)
 	for _, g := range fresh {
 		g.start()
 	}
@@ -325,6 +333,17 @@ func (e *Engine) Learned() string {
 	return string(b)
 }
 
+// cutBlocked ends what is already open for the apps that have just lost the network.
+func (e *Engine) cutBlocked(r *routes) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for c, uid := range e.conns {
+		if m := r.room(uid); m == nil || m.Kind == RoomBlock {
+			go c.Close()
+		}
+	}
+}
+
 func (r *routes) room(uid int) *room {
 	if m := r.rooms[r.apps[uid]]; m != nil {
 		return m
@@ -373,6 +392,14 @@ func (e *Engine) HandleConnection(conn net.Conn, dest xnet.Destination) {
 		proto = 17
 	}
 	uid := e.platform.OwnerUID(proto, src, dst)
+	e.mu.Lock()
+	e.conns[conn] = uid
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		delete(e.conns, conn)
+		e.mu.Unlock()
+	}()
 	r := e.routes.Load()
 	m := r.room(uid)
 	if m == nil || m.Kind == RoomBlock {
@@ -385,6 +412,10 @@ func (e *Engine) HandleConnection(conn net.Conn, dest xnet.Destination) {
 		e.serveDNS(conn, udp, uid, r, m)
 		return
 	}
+	if dst.Addr() == trapAddr {
+		e.trap(conn, udp)
+		return
+	}
 	if !dst.Addr().Is4() || m.group == nil && m.Kind != RoomDirect {
 		return
 	}
@@ -395,6 +426,9 @@ func (e *Engine) HandleConnection(conn net.Conn, dest xnet.Destination) {
 	host := r.dns.name(dst.Addr())
 	if host != "" && r.filter.blocked(host) {
 		e.flow(uid, host, m.ID, true)
+		if r.conf.Traps {
+			e.trap(conn, udp)
+		}
 		return
 	}
 	if udp {

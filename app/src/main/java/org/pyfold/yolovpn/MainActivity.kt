@@ -33,10 +33,11 @@ import org.pyfold.yolovpn.tunnel.Phase
 
 class MainActivity : ComponentActivity() {
     private val model: Model by viewModels()
+    private var forPanic = false
     private var pendingImport by mutableStateOf<String?>(null)
 
     private val permission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
-        if (it.resultCode == RESULT_OK) model.start() else model.say("Без разрешения VPN не включится")
+        if (it.resultCode == RESULT_OK) go() else model.say("Без разрешения VPN не включится")
     }
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { connect() }
     private val scan = registerForActivityResult(ScanContract()) { r -> r.contents?.let(model::import) }
@@ -89,12 +90,23 @@ class MainActivity : ComponentActivity() {
 
     private fun connect() {
         val ask = VpnService.prepare(this)
-        if (ask != null) permission.launch(ask) else model.start()
+        if (ask != null) permission.launch(ask) else go()
+    }
+
+    private fun go() {
+        if (forPanic) model.panic() else model.start()
+        forPanic = false
     }
 
     /** What the screens ask of the system. */
     inner class Doors : Outside {
+        override fun panic() {
+            forPanic = true
+            connect()
+        }
+
         override fun power() {
+            forPanic = false
             val phase = model.ui.value.tunnel.phase
             if (phase != Phase.OFF && phase != Phase.FAIL) return model.stop()
             // a failure of the route leaves the tunnel up, then the button closes it
@@ -135,6 +147,7 @@ class MainActivity : ComponentActivity() {
 
 interface Outside {
     fun power()
+    fun panic()
     fun scan()
     fun file()
     fun vpnSettings()

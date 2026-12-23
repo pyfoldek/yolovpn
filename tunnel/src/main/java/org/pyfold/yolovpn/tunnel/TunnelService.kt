@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorManager
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
@@ -17,12 +19,16 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.os.RemoteCallbackList
 import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
 import kotlinx.serialization.json.jsonObject
 import org.pyfold.yolo.core.mobile.Engine
 import org.pyfold.yolo.core.mobile.Mobile
 import org.pyfold.yolo.core.mobile.Platform
+import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.security.MessageDigest
@@ -49,10 +55,21 @@ class TunnelService : VpnService(), Platform {
     private var lessons = ""
     @Volatile private var second: Network? = null
     private var asking = false
+    private var panic = false
+    private var listening = false
+    /** is there while a panic lasts, so that a restart does not end it; holds whether the panic has started the VPN */
+    private val mark by lazy { File(noBackupFilesDir, "panic") }
+    private val shake = Shake {
+        if (getSystemService(PowerManager::class.java).isInteractive) {
+            getSystemService(Vibrator::class.java).vibrate(VibrationEffect.createOneShot(250, VibrationEffect.DEFAULT_AMPLITUDE))
+            togglePanic()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         store = Store(this)
+        panic = mark.exists()
         connectivity = getSystemService(ConnectivityManager::class.java)
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel(CHANNEL, "Состояние VPN", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
@@ -65,6 +82,10 @@ class TunnelService : VpnService(), Platform {
             return START_NOT_STICKY
         }
         foreground()
+        if (intent?.action == PANIC) {
+            work.post { togglePanic() }
+            return START_STICKY
+        }
         work.post { start() }
         return START_STICKY
     }
@@ -81,7 +102,9 @@ class TunnelService : VpnService(), Platform {
     private fun start() {
         wanted = true
         settings = store.load()
-        if (settings.servers.isEmpty()) return fail("Добавь сервер")
+        // a panic only cuts off, it needs no server
+        if (settings.servers.isEmpty() && !panic) return fail("Добавь сервер")
+        state = state.copy(panic = panic)
         if (prepare(this) != null) return fail("Нет разрешения на VPN")
         if (!watching) {
             watching = true
@@ -92,19 +115,46 @@ class TunnelService : VpnService(), Platform {
         apply()
     }
 
+    private fun togglePanic() {
+        val started = panic && runCatching { mark.readText() }.getOrNull() == "started"
+        panic = !panic
+        if (panic) mark.writeText(if (wanted) "" else "started") else mark.delete()
+        when {
+            !wanted && panic -> start()
+            !wanted || !panic && started -> stop()
+            else -> {
+                set(state.copy(panic = panic))
+                apply()
+            }
+        }
+    }
+
+    private fun listen() {
+        val need = wanted && settings.shake
+        if (need == listening) return
+        listening = need
+        val sensors = getSystemService(SensorManager::class.java)
+        if (need) {
+            sensors.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let { sensors.registerListener(shake, it, SensorManager.SENSOR_DELAY_UI, work) }
+        } else {
+            sensors.unregisterListener(shake)
+        }
+    }
+
     /** Brings what runs in line with the settings and the network. */
     private fun apply() {
         if (!wanted) return
         askSecond()
+        listen()
         if (paused()) {
             closeEngine()
             return set(state.copy(phase = Phase.PAUSED, error = "", since = 0, core = CoreState()))
         }
         val lockdown = isLockdownEnabled
         // under lockdown the system cuts off what is outside of the tunnel, so the core carries the direct room itself
-        val out = if (lockdown) emptySet() else settings.outside()
+        val out = if (lockdown) emptySet() else settings.outside(panic)
         val known = runCatching { json.parseToJsonElement(lessons).jsonObject }.getOrNull()
-        val config = settings.toCore(place(), known, ::uid)
+        val config = settings.toCore(place(), known, panic, ::uid)
         try {
             val running = engine
             if (running == null || out != outside) {
@@ -147,7 +197,7 @@ class TunnelService : VpnService(), Platform {
     private fun uid(name: String): Int? = runCatching { packageManager.getPackageUid(name, 0) }.getOrNull()
 
     private fun paused(): Boolean {
-        if (state.lockdown) return false
+        if (panic || state.lockdown) return false
         return settings.pauseOnMobile && state.network == "mobile" ||
             state.networkPrint.isNotEmpty() && settings.trusted.any { it.print == state.networkPrint }
     }
@@ -166,6 +216,10 @@ class TunnelService : VpnService(), Platform {
             network = null
         }
         askSecond()
+        listen()
+        // turning the VPN off ends a panic too
+        panic = false
+        mark.delete()
         closeEngine()
         set(TunnelState())
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -173,10 +227,13 @@ class TunnelService : VpnService(), Platform {
     }
 
     private fun fail(text: String) {
+        panic = false
+        mark.delete()
         closeEngine()
         set(state.copy(phase = Phase.FAIL, error = text, since = 0, core = CoreState()))
         wanted = false
         askSecond()
+        listen()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -191,6 +248,7 @@ class TunnelService : VpnService(), Platform {
             watching = false
             wanted = false
             askSecond()
+            listen()
             closeEngine()
             thread.quitSafely()
         }
@@ -311,7 +369,7 @@ class TunnelService : VpnService(), Platform {
         val e = engine ?: return
         val core = json.decodeFromString(CoreState.serializer(), e.state())
         val home = core.rooms[settings.home]
-        val phase = when (home?.state) {
+        val phase = if (panic) Phase.ON else when (home?.state) {
             "on" -> Phase.ON
             "fail" -> Phase.FAIL
             else -> Phase.SEARCH
@@ -338,10 +396,10 @@ class TunnelService : VpnService(), Platform {
 
     private fun notify(s: TunnelState) {
         val link = s.core.rooms[settings.home]
-        val text = when (s.phase) {
+        val text = if (s.panic) "Паника: сеть отрезана" else when (s.phase) {
             Phase.ON -> if (settings.hideNotification) "Защищено" else {
                 val name = settings.servers.firstOrNull { it.id == link?.server }?.name.orEmpty()
-                "$name · ${if (link?.kind == "awg") "AmneziaWG" else "Xray"}"
+                "$name · ${when (link?.kind) { "awg" -> "AmneziaWG"; "call" -> "Под звонок"; else -> "Xray" }}"
             }
             Phase.PAUSED -> "На паузе в этой сети"
             Phase.FAIL -> "Нет маршрута, трафик VPN остановлен"
@@ -364,6 +422,7 @@ class TunnelService : VpnService(), Platform {
             .setVisibility(Notification.VISIBILITY_SECRET)
             .apply { if (open != null) setContentIntent(PendingIntent.getActivity(this@TunnelService, 0, open, PendingIntent.FLAG_IMMUTABLE)) }
             .addAction(Notification.Action.Builder(null, "Отключить", PendingIntent.getService(this, 1, stop, PendingIntent.FLAG_IMMUTABLE)).build())
+            .addAction(Notification.Action.Builder(null, if (panic) "Вернуть сеть" else "Паника", PendingIntent.getService(this, 2, Intent(this, TunnelService::class.java).setAction(PANIC), PendingIntent.FLAG_IMMUTABLE)).build())
             .build()
     }
 
@@ -399,7 +458,7 @@ class TunnelService : VpnService(), Platform {
             work.post {
                 if (wanted) {
                     settings = store.load()
-                    if (settings.servers.isEmpty()) fail("Добавь сервер") else apply()
+                    if (settings.servers.isEmpty() && !panic) fail("Добавь сервер") else apply()
                 }
             }
         }
@@ -415,6 +474,7 @@ class TunnelService : VpnService(), Platform {
 
     companion object {
         const val STOP = "org.pyfold.yolovpn.STOP"
+        const val PANIC = "org.pyfold.yolovpn.PANIC"
         private const val CHANNEL = "tunnel"
     }
 }

@@ -43,7 +43,8 @@ func main() {
 		check(err)
 		s, err := core.Import(string(b))
 		check(err)
-		for _, l := range s[0].Links {
+		own := core.WithCall(s[0])
+		for _, l := range own.Links {
 			try(core.Server{ID: "x", Name: l.Name, Links: []core.LinkConf{l}}, *resolver)
 		}
 		return
