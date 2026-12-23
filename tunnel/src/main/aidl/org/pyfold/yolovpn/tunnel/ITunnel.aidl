@@ -5,6 +5,7 @@ interface ITunnel {
     String flows();
     void clearFlows();
     String check();
+    String guests(String server, String request);
     oneway void reload();
     void watch(ITunnelWatcher watcher);
     void unwatch(ITunnelWatcher watcher);

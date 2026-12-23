@@ -10,6 +10,7 @@ import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -18,6 +19,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteCallbackList
 import android.os.SystemClock
+import kotlinx.serialization.json.jsonObject
 import org.pyfold.yolo.core.mobile.Engine
 import org.pyfold.yolo.core.mobile.Mobile
 import org.pyfold.yolo.core.mobile.Platform
@@ -44,6 +46,9 @@ class TunnelService : VpnService(), Platform {
     private var network: Network? = null
     private var watching = false
     private var notified = ""
+    private var lessons = ""
+    @Volatile private var second: Network? = null
+    private var asking = false
 
     override fun onCreate() {
         super.onCreate()
@@ -80,6 +85,8 @@ class TunnelService : VpnService(), Platform {
         if (prepare(this) != null) return fail("Нет разрешения на VPN")
         if (!watching) {
             watching = true
+            look()
+            lessons = store.lessons()
             connectivity.registerDefaultNetworkCallback(networks, work)
         }
         apply()
@@ -88,6 +95,7 @@ class TunnelService : VpnService(), Platform {
     /** Brings what runs in line with the settings and the network. */
     private fun apply() {
         if (!wanted) return
+        askSecond()
         if (paused()) {
             closeEngine()
             return set(state.copy(phase = Phase.PAUSED, error = "", since = 0, core = CoreState()))
@@ -95,13 +103,14 @@ class TunnelService : VpnService(), Platform {
         val lockdown = isLockdownEnabled
         // under lockdown the system cuts off what is outside of the tunnel, so the core carries the direct room itself
         val out = if (lockdown) emptySet() else settings.outside()
-        val config = settings.toCore(::uid)
+        val known = runCatching { json.parseToJsonElement(lessons).jsonObject }.getOrNull()
+        val config = settings.toCore(place(), known, ::uid)
         try {
             val running = engine
             if (running == null || out != outside) {
                 val fd = tun(out) ?: return fail("Система не дала открыть VPN")
                 if (running == null) {
-                    engine = Mobile.start(fd.detachFd(), config, this)
+                    engine = Mobile.start(fd.detachFd(), config, this).also { it.setSecond(second != null) }
                 } else {
                     running.update(config)
                     running.attach(fd.detachFd())
@@ -156,6 +165,7 @@ class TunnelService : VpnService(), Platform {
             watching = false
             network = null
         }
+        askSecond()
         closeEngine()
         set(TunnelState())
         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -166,6 +176,7 @@ class TunnelService : VpnService(), Platform {
         closeEngine()
         set(state.copy(phase = Phase.FAIL, error = text, since = 0, core = CoreState()))
         wanted = false
+        askSecond()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -178,6 +189,8 @@ class TunnelService : VpnService(), Platform {
         work.post {
             if (watching) connectivity.unregisterNetworkCallback(networks)
             watching = false
+            wanted = false
+            askSecond()
             closeEngine()
             thread.quitSafely()
         }
@@ -214,7 +227,58 @@ class TunnelService : VpnService(), Platform {
     private fun moved(kind: String, print: String) {
         val before = paused()
         set(state.copy(network = kind, networkPrint = print))
+        engine?.setNetwork(place())
+        askSecond()
         if (paused() != before) apply()
+    }
+
+    /** The name under which it is remembered what works in the network of now. */
+    private fun place() = state.networkPrint.ifEmpty { if (state.network == "mobile") "mobile" else "" }
+
+    /** Looks at the network before the first callback, so that the first try is already the right one. */
+    private fun look() {
+        val n = connectivity.activeNetwork ?: return
+        val c = connectivity.getNetworkCapabilities(n) ?: return
+        val wifi = c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        val kind = if (wifi) "wifi" else if (c.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) "mobile" else "other"
+        val print = if (wifi) connectivity.getLinkProperties(n)?.let { print(it) }.orEmpty() else ""
+        state = state.copy(network = kind, networkPrint = print)
+    }
+
+    // --- the second network
+
+    private val mobile = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(n: Network) {
+            if (!asking) return
+            second = n
+            engine?.setSecond(true)
+        }
+
+        override fun onLost(n: Network) {
+            if (n != second) return
+            second = null
+            engine?.setSecond(false)
+        }
+    }
+
+    /** Keeps the mobile network awake next to Wi-Fi, only while that is wanted. */
+    private fun askSecond() {
+        val need = wanted && settings.twin != "off" && state.network == "wifi" && !paused()
+        if (need == asking) return
+        asking = need
+        if (need) {
+            val r = NetworkRequest.Builder().addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR).build()
+            runCatching { connectivity.requestNetwork(r, mobile, work) }.onFailure { asking = false }
+        } else {
+            runCatching { connectivity.unregisterNetworkCallback(mobile) }
+            second = null
+            engine?.setSecond(false)
+        }
+    }
+
+    override fun bindSecond(fd: Int): Boolean {
+        val n = second ?: return false
+        return runCatching { ParcelFileDescriptor.fromFd(fd).use { n.bindSocket(it.fileDescriptor) } }.isSuccess
     }
 
     /** What is the same in one Wi-Fi and different in others: the router with its own IPv6 address, the DNS, the domain. */
@@ -253,6 +317,13 @@ class TunnelService : VpnService(), Platform {
             else -> Phase.SEARCH
         }
         set(state.copy(phase = phase, error = home?.error.orEmpty(), core = core))
+        if (phase == Phase.ON) {
+            val l = e.learned()
+            if (l != lessons) {
+                lessons = l
+                store.lessons(l)
+            }
+        }
     }
 
     private fun set(s: TunnelState) {
@@ -321,6 +392,8 @@ class TunnelService : VpnService(), Platform {
         }
 
         override fun check(): String = engine?.check() ?: "{}"
+
+        override fun guests(server: String, request: String): String = engine?.guests(server, request) ?: "{\"error\":\"Включи VPN\"}"
 
         override fun reload() {
             work.post {

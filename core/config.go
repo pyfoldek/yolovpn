@@ -10,11 +10,16 @@ type Config struct {
 	Apps     map[string]string `json:"apps"`    // uid -> room id
 	Default  string            `json:"default"` // room of the apps that are in none
 	DNS      DNSConfig         `json:"dns"`
-	Block    []string          `json:"block"` // domains, with everything under them
-	Allow    []string          `json:"allow"` // exceptions
+	Backup   *DNSConfig        `json:"backup,omitempty"` // asked through the tunnel when the DNS is down
+	Twin     string            `json:"twin"`             // the second network: "off", "guard" or "sum"
+	Block    []string          `json:"block"`            // domains, with everything under them
+	Allow    []string          `json:"allow"`            // exceptions
 	Trackers bool              `json:"trackers"`
 	// Prefer is "auto", "speed" (AmneziaWG first) or "stealth" (Reality first).
 	Prefer string `json:"prefer"`
+	// Network and Lessons are read once, at the start: where the phone is and what has worked in which network.
+	Network string                       `json:"network,omitempty"`
+	Lessons map[string]map[string]Lesson `json:"lessons,omitempty"`
 }
 
 type DNSConfig struct {
@@ -37,6 +42,8 @@ type Room struct {
 	// Entry and Exit are the two servers of a chain.
 	Entry string `json:"entry,omitempty"`
 	Exit  string `json:"exit,omitempty"`
+	// Noise hides the sizes and times of what goes through the room.
+	Noise bool `json:"noise,omitempty"`
 }
 
 type Server struct {

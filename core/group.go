@@ -13,6 +13,10 @@ import (
 
 var errNoRoute = errors.New("нет рабочего маршрута")
 
+func (s *Server) kinds(kind string) bool {
+	return slices.ContainsFunc(s.Links, func(l LinkConf) bool { return l.Kind == kind })
+}
+
 type candidate struct {
 	server *Server
 	link   int
@@ -27,15 +31,19 @@ type active struct {
 	candidate
 	ping time.Duration
 	counters
+	session atomic.Int32
+	mask    int
 }
 
 // group finds the best way out among its candidates and changes it when it stops working.
 type group struct {
 	name       string
 	dns        DNSConfig
+	backup     *DNSConfig
+	memory     *memory
 	stealth    bool
 	candidates []candidate
-	open       func(candidate) (Link, error)
+	open       func(candidate, int) (Link, error)
 	changed    func()
 
 	cur     atomic.Pointer[active]
@@ -45,14 +53,24 @@ type group struct {
 	failed  string
 	racing  atomic.Bool
 	suspect chan struct{}
+	again   chan struct{} // look for a better way at once
 	ctx     context.Context
 	cancel  context.CancelFunc
 	// followers are the chains that go through it: they move along with every new link
 	followers []*group
+
+	streams    map[*Stream]struct{}
+	twin       atomic.Int32
+	second     *active // the link in the second network
+	secondOn   bool
+	secondBad  time.Time
+	noiseUntil atomic.Int64
+	noising    atomic.Bool
+	tries      atomic.Int32 // every failure of Reality changes its mask
 }
 
-func newGroup(name string, dns DNSConfig, stealth bool, cs []candidate, open func(candidate) (Link, error), changed func()) *group {
-	g := &group{name: name, dns: dns, stealth: stealth, candidates: cs, open: open, changed: changed,
+func newGroup(name string, c *Config, m *memory, stealth bool, cs []candidate, open func(candidate, int) (Link, error), changed func()) *group {
+	g := &group{name: name, dns: c.DNS, backup: c.Backup, memory: m, streams: map[*Stream]struct{}{}, again: make(chan struct{}, 1), stealth: stealth, candidates: cs, open: open, changed: changed,
 		ready: make(chan struct{}), pings: map[string]int{}, suspect: make(chan struct{}, 1)}
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	return g
@@ -64,6 +82,14 @@ func (g *group) run() {
 	defer func() {
 		if a := g.cur.Swap(nil); a != nil {
 			a.Close()
+		}
+		g.setSecond(false)
+		g.mu.Lock()
+		left := g.streams
+		g.streams = map[*Stream]struct{}{}
+		g.mu.Unlock()
+		for s := range left {
+			s.kill(errNoRoute, false)
 		}
 	}()
 	tick := time.NewTicker(5 * time.Second)
@@ -77,6 +103,7 @@ func (g *group) run() {
 				select {
 				case <-time.After(backoff):
 				case <-g.suspect:
+				case <-g.again:
 				case <-g.ctx.Done():
 				}
 				backoff = min(backoff*2, 30*time.Second)
@@ -89,6 +116,9 @@ func (g *group) run() {
 			return
 		case <-g.suspect:
 			silent = 2
+		case <-g.again:
+			g.race()
+			continue
 		case <-tick.C:
 			a := g.cur.Load()
 			up, down := a.up.Load(), a.down.Load()
@@ -102,9 +132,51 @@ func (g *group) run() {
 		if silent >= 2 {
 			silent = 0
 			a := g.cur.Load()
-			if _, err := probe(g.ctx, a, g.dns, 3*time.Second); err != nil && g.ctx.Err() == nil {
+			if _, err := g.probe(g.ctx, a, 3*time.Second); err != nil && g.ctx.Err() == nil {
 				g.race()
 			}
+		}
+	}
+}
+
+// probe tries the link with the DNS, and with the spare one in case it is the DNS that is down.
+func (g *group) probe(ctx context.Context, l Link, limit time.Duration) (time.Duration, error) {
+	if g.backup == nil {
+		return probe(ctx, l, g.dns, limit)
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	type result struct {
+		ping time.Duration
+		err  error
+	}
+	results := make(chan result, 2)
+	go func() { p, err := probe(ctx, l, g.dns, limit); results <- result{p, err} }()
+	go func() {
+		select {
+		case <-time.After(limit / 3):
+		case <-ctx.Done():
+		}
+		p, err := probe(ctx, l, *g.backup, limit)
+		results <- result{p, err}
+	}()
+	r := <-results
+	if r.err != nil {
+		r = <-results
+	}
+	return r.ping, r.err
+}
+
+// learned moves to the way that is known to work in the network of now.
+func (g *group) learned() {
+	a := g.cur.Load()
+	if a == nil || g.stealth {
+		return
+	}
+	if l, ok := g.memory.lesson(a.server.ID); ok && l.Kind != a.kind() {
+		select {
+		case g.again <- struct{}{}:
+		default:
 		}
 	}
 }
@@ -130,7 +202,12 @@ func (g *group) race() bool {
 	defer cancel()
 	results := make(chan result, len(g.candidates))
 	limit := make(chan struct{}, 8)
-	preferred := func(c candidate) bool { return (c.kind() == "xray") == g.stealth }
+	preferred := func(c candidate) bool {
+		if l, ok := g.memory.lesson(c.server.ID); ok && !g.stealth {
+			return c.kind() == l.Kind
+		}
+		return (c.kind() == "xray") == g.stealth
+	}
 	mixed := slices.ContainsFunc(g.candidates, preferred)
 	for _, c := range g.candidates {
 		go func() {
@@ -148,13 +225,17 @@ func (g *group) race() bool {
 				results <- result{err: ctx.Err()}
 				return
 			}
-			l, err := g.open(c)
+			mask := int(g.tries.Load())
+			if l, ok := g.memory.lesson(c.server.ID); ok && l.Kind == c.kind() {
+				mask += l.Mask
+			}
+			l, err := g.open(c, mask)
 			if err != nil {
 				results <- result{err: err}
 				return
 			}
-			a := &active{Link: l, candidate: c}
-			if a.ping, err = probe(ctx, a, g.dns, 8*time.Second); err != nil {
+			a := &active{Link: l, candidate: c, mask: mask}
+			if a.ping, err = g.probe(ctx, a, 8*time.Second); err != nil {
 				l.Close()
 				results <- result{err: err}
 				return
@@ -173,6 +254,7 @@ loop:
 			left--
 			if r.err != nil {
 				last = r.err
+				g.tries.Add(1)
 				continue
 			}
 			g.mu.Lock()
@@ -222,9 +304,14 @@ loop:
 	}
 	g.mu.Unlock()
 	if old != nil {
-		old.Close()
+		g.closeLink(old)
 	}
 	if best != nil {
+		g.tries.Store(0)
+		if !g.stealth {
+			g.memory.learn(best.server.ID, best.kind(), best.mask)
+		}
+		go g.detect(best)
 		g.mu.Lock()
 		followers := slices.Clone(g.followers)
 		g.mu.Unlock()
@@ -281,6 +368,10 @@ func (g *group) dialTCP(ctx context.Context, to netip.AddrPort) (net.Conn, *acti
 func (g *group) rebind() {
 	if a := g.cur.Load(); a != nil {
 		a.Rebind()
+		if a.kind() == "xray" {
+			// its connections belong to the old network, a stream is faster in a new one
+			g.cut(a)
+		}
 	}
 	g.check()
 }
@@ -292,6 +383,10 @@ type linkState struct {
 	State  string         `json:"state"` // on | search | fail
 	Error  string         `json:"error,omitempty"`
 	Pings  map[string]int `json:"pings,omitempty"`
+	// Session is set if connections outlive the tunnel, Owner if the server takes requests about guests.
+	Session bool `json:"session,omitempty"`
+	Owner   bool `json:"owner,omitempty"`
+	Second  bool `json:"second,omitempty"`
 }
 
 func (g *group) state() linkState {
@@ -300,6 +395,9 @@ func (g *group) state() linkState {
 	defer g.mu.Unlock()
 	if a := g.cur.Load(); a != nil {
 		s = linkState{Server: a.server.ID, Kind: a.kind(), Ping: ms(a.ping), State: "on"}
+		v := a.session.Load()
+		s.Session, s.Owner = v != 0, v&sessionOwner != 0
+		s.Second = s.Session && g.secondOn && g.twin.Load() != twinOff && a.server.kinds("xray")
 	} else if !g.racing.Load() && g.failed != "" {
 		s.State, s.Error = "fail", g.failed
 	}

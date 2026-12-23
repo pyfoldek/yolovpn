@@ -15,6 +15,8 @@ import (
 type Platform interface {
 	OwnerUID(proto int32, src string, srcPort int32, dst string, dstPort int32) int32
 	Changed()
+	// BindSecond sends a socket through the second network, false if there is none.
+	BindSecond(fd int32) bool
 }
 
 type platform struct{ p Platform }
@@ -22,7 +24,8 @@ type platform struct{ p Platform }
 func (p platform) OwnerUID(proto int, src, dst netip.AddrPort) int {
 	return int(p.p.OwnerUID(int32(proto), src.Addr().String(), int32(src.Port()), dst.Addr().String(), int32(dst.Port())))
 }
-func (p platform) Changed() { p.p.Changed() }
+func (p platform) Changed()               { p.p.Changed() }
+func (p platform) BindSecond(fd int) bool { return p.p.BindSecond(int32(fd)) }
 
 type Engine struct{ e *core.Engine }
 
@@ -60,12 +63,16 @@ func (e *Engine) Update(config string) error {
 	}
 	return err
 }
-func (e *Engine) Stop()           { e.e.Stop() }
-func (e *Engine) NetworkChanged() { e.e.NetworkChanged() }
-func (e *Engine) State() string   { return e.e.State() }
-func (e *Engine) Flows() string   { return e.e.Flows() }
-func (e *Engine) ClearFlows()     { e.e.ClearFlows() }
-func (e *Engine) Check() string   { return e.e.Check() }
+func (e *Engine) Stop()                                { e.e.Stop() }
+func (e *Engine) NetworkChanged()                      { e.e.NetworkChanged() }
+func (e *Engine) SetNetwork(id string)                 { e.e.SetNetwork(id) }
+func (e *Engine) SetSecond(on bool)                    { e.e.SetSecond(on) }
+func (e *Engine) Learned() string                      { return e.e.Learned() }
+func (e *Engine) Guests(server, request string) string { return e.e.Guests(server, request) }
+func (e *Engine) State() string                        { return e.e.State() }
+func (e *Engine) Flows() string                        { return e.e.Flows() }
+func (e *Engine) ClearFlows()                          { e.e.ClearFlows() }
+func (e *Engine) Check() string                        { return e.e.Check() }
 
 func list(s []core.Server, err error) (string, error) {
 	if err != nil {

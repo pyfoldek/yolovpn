@@ -66,6 +66,7 @@ fun ServersScreen(ui: Ui, model: Model, outside: Outside) {
     ui.settings.servers.firstOrNull { it.id == opened }?.let { s ->
         ServerSheet(ui, s, model, outside) { opened = null }
     }
+    ui.guests?.let { g -> Sheet(if (g.link.isEmpty()) "Гости" else "Приглашение", { model.guests(null) }) { GuestBody(g, model::invite, model::dismiss, outside::share, model::closeInvitation) } }
     ui.ssh?.let { f -> Sheet("Свой сервер", { if (!f.busy) model.ssh(null) }) { SshBody(f, model::ssh, model::askFingerprint, model::install) } }
 }
 
@@ -140,6 +141,15 @@ private fun ServerSheet(ui: Ui, s: Server, model: Model, outside: Outside, onClo
                 pings[s.id + "/" + k]?.let { Text("$it мс", color = c.primary, style = MaterialTheme.typography.titleMedium) }
             }
         }
+        if (ui.tunnel.core.rooms.values.any { it.server == s.id && it.owner }) {
+            Group {
+                Line("Гости", text = "Доступ на срок или с лимитом", icon = D.drawable.ic_key, onClick = {
+                    rename()
+                    onClose()
+                    model.guests(s.id)
+                })
+            }
+        }
         if (sharing) {
             val text = remember(s) { model.link(s) }
             Text("В этом коде ключи. Кто его получит, сможет пользоваться сервером от твоего имени. Одну ссылку на двух телефонах сразу не используй.", color = c.onSurfaceVariant)
@@ -164,6 +174,51 @@ private fun ServerSheet(ui: Ui, s: Server, model: Model, outside: Outside, onClo
             sure = true
         }
     }
+}
+
+@Composable
+fun GuestBody(g: Guests, onInvite: (String, Int, Int) -> Unit, onDismiss: (String) -> Unit, onShare: (String) -> Unit, onDone: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    if (g.link.isNotEmpty()) {
+        Text("Покажи код гостю или отправь ссылку. Сервер её не хранит, второй раз она не появится. Одна ссылка на один телефон.", color = c.onSurfaceVariant)
+        val code = remember(g.link) { Model.qr(g.link) }
+        if (code != null) Image(code, "QR-код для гостя", Modifier.fillMaxWidth().aspectRatio(1f).clip(LocalForm.current.shape(28)), filterQuality = FilterQuality.None)
+        BigButton("Отправить ссылкой", Modifier.fillMaxWidth(), D.drawable.ic_share, quiet = true) { onShare(g.link) }
+        BigButton("Готово", Modifier.fillMaxWidth(), D.drawable.ic_check, onClick = onDone)
+        return
+    }
+    var name by remember { mutableStateOf("") }
+    var days by remember { mutableIntStateOf(1) }
+    var gb by remember { mutableIntStateOf(10) }
+    var sure by remember { mutableStateOf("") }
+    if (g.error.isNotEmpty()) Text(g.error, color = c.error)
+    if (g.guests.isNotEmpty()) {
+        Group(title = "Сейчас есть доступ") {
+            for (x in g.guests) {
+                val time = when {
+                    !x.open -> "Доступ закончился"
+                    x.until == 0L -> "Без срока"
+                    else -> "До " + java.text.SimpleDateFormat("d MMM, HH:mm", java.util.Locale.forLanguageTag("ru")).format(java.util.Date(x.until * 1000))
+                }
+                val traffic = bytes(x.used) + if (x.limit > 0) " из " + bytes(x.limit) else ""
+                Line(x.name, text = if (sure == x.id) "Нажми ещё раз, и доступ закроется" else "$time · $traffic", icon = D.drawable.ic_vpn_key) {
+                    RoundButton(D.drawable.ic_close, "Закрыть доступ: ${x.name}", color = if (sure == x.id) c.errorContainer else c.surfaceContainerHighest) {
+                        if (sure == x.id) onDismiss(x.id) else sure = x.id
+                    }
+                }
+            }
+        }
+    }
+    Group(title = "Новый гость") {
+        Field(name, "Имя", Modifier.padding(horizontal = 14.dp, vertical = 6.dp), icon = D.drawable.ic_edit) { name = it }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
+            for ((n, t) in listOf(1 to "День", 7 to "Неделя", 30 to "Месяц", 0 to "Без срока")) Chip(t, days == n) { days = n }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp), Arrangement.spacedBy(8.dp)) {
+            for ((n, t) in listOf(1 to "1 ГБ", 10 to "10 ГБ", 50 to "50 ГБ", 0 to "Без лимита")) Chip(t, gb == n) { gb = n }
+        }
+    }
+    BigButton(if (g.busy) "Спрашиваю сервер" else "Пригласить", Modifier.fillMaxWidth(), D.drawable.ic_add, enabled = !g.busy) { onInvite(name.trim(), days, gb) }
 }
 
 @Composable

@@ -84,6 +84,8 @@ type Engine struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	updating sync.Mutex
+	memory   *memory
+	second   bool
 }
 
 func ParseConfig(s string) (*Config, error) {
@@ -101,7 +103,14 @@ func ParseConfig(s string) (*Config, error) {
 }
 
 func New(tun xtun.Tun, c *Config, p Platform) (*Engine, error) {
-	e := &Engine{platform: p, flows: map[flowKey]*Flow{}}
+	e := &Engine{platform: p, flows: map[flowKey]*Flow{}, memory: &memory{lessons: map[string]map[string]Lesson{}}}
+	if e.memory.net = c.Network; c.Lessons != nil {
+		e.memory.lessons = c.Lessons
+	}
+	if b, ok := p.(Binder); ok {
+		f := b.BindSecond
+		bindSecond.Store(&f)
+	}
 	e.ctx, e.cancel = context.WithCancel(context.Background())
 	e.Update(c)
 	if err := e.Attach(tun); err != nil {
@@ -137,7 +146,7 @@ func signature(cs []candidate, c *Config, extra string) string {
 	for _, k := range cs {
 		ls = append(ls, k.server.ID, k.server.Links[k.link])
 	}
-	b, _ := json.Marshal([]any{ls, c.DNS, c.Prefer, extra})
+	b, _ := json.Marshal([]any{ls, c.DNS, c.Backup, c.Prefer, extra})
 	return string(b)
 }
 
@@ -146,7 +155,7 @@ func (e *Engine) Update(c *Config) {
 	e.updating.Lock()
 	defer e.updating.Unlock()
 	old := e.routes.Load()
-	r := &routes{conf: c, rooms: map[string]*room{}, groups: map[string]*group{}, apps: map[int]string{}, filter: newFilter(c), dns: newResolver(c.DNS)}
+	r := &routes{conf: c, rooms: map[string]*room{}, groups: map[string]*group{}, apps: map[int]string{}, filter: newFilter(c), dns: newResolver(c.DNS, c.Backup)}
 	var fresh []*group
 	take := func(sig string, make func() *group) *group {
 		if g := r.groups[sig]; g != nil {
@@ -170,8 +179,11 @@ func (e *Engine) Update(c *Config) {
 		}
 		sig := signature(cs, c, "")
 		return take(sig, func() *group {
-			return newGroup(sig, c.DNS, c.Prefer == "stealth", cs, func(k candidate) (Link, error) {
+			return newGroup(sig, c, e.memory, c.Prefer == "stealth", cs, func(k candidate, mask int) (Link, error) {
 				l := k.server.Links[k.link]
+				if _, own := k.server.token(); own {
+					l = disguise(l, mask)
+				}
 				if l.Kind == "awg" && l.AWG != nil {
 					return newAWG(l.AWG, nil)
 				}
@@ -198,7 +210,7 @@ func (e *Engine) Update(c *Config) {
 				entry := m.entry
 				sig := signature(out, c, "через "+entry.name)
 				m.group = take(sig, func() *group {
-					g := newGroup(sig, c.DNS, false, out, func(k candidate) (Link, error) {
+					g := newGroup(sig, c, e.memory, false, out, func(k candidate, _ int) (Link, error) {
 						return newAWG(k.server.Links[k.link].AWG, func(ctx context.Context) (net.PacketConn, error) {
 							a, err := entry.wait(ctx)
 							if err != nil {
@@ -220,6 +232,30 @@ func (e *Engine) Update(c *Config) {
 		if n, err := strconv.Atoi(uid); err == nil {
 			r.apps[n] = id
 		}
+	}
+	twin := int32(twinOff)
+	switch c.Twin {
+	case "guard":
+		twin = twinGuard
+	case "sum":
+		twin = twinSum
+	}
+	entries := map[*group]bool{}
+	for _, m := range r.rooms {
+		// the second network goes around the first server of a chain, so a chain never uses it
+		if m.Kind == RoomChain && m.group != nil {
+			entries[m.group] = true
+		}
+	}
+	for _, g := range r.groups {
+		if entries[g] {
+			g.twin.Store(twinOff)
+		} else {
+			g.twin.Store(twin)
+		}
+	}
+	for _, g := range fresh {
+		g.setSecond(e.second)
 	}
 	e.routes.Store(r)
 	for _, g := range fresh {
@@ -258,6 +294,35 @@ func (e *Engine) NetworkChanged() {
 	for _, g := range r.groups {
 		go g.rebind()
 	}
+}
+
+// SetNetwork names the network that the phone is in, so that what works in it can be remembered.
+func (e *Engine) SetNetwork(id string) {
+	e.memory.mu.Lock()
+	same := e.memory.net == id
+	e.memory.net = id
+	e.memory.mu.Unlock()
+	if !same && id != "" {
+		for _, g := range e.routes.Load().groups {
+			g.learned()
+		}
+	}
+}
+
+// SetSecond says whether the second network can be used.
+func (e *Engine) SetSecond(on bool) {
+	e.updating.Lock()
+	defer e.updating.Unlock()
+	e.second = on
+	for _, g := range e.routes.Load().groups {
+		g.setSecond(on)
+	}
+}
+
+// Learned gives the lessons, so that they can be kept.
+func (e *Engine) Learned() string {
+	b, _ := json.Marshal(e.memory.export())
+	return string(b)
 }
 
 func (r *routes) room(uid int) *room {
@@ -355,7 +420,7 @@ func (e *Engine) relayTCP(conn net.Conn, uid int, r *routes, m *room, dst netip.
 	if m.Kind == RoomDirect {
 		out, err = directLink{}.DialTCP(ctx, dst)
 	} else {
-		out, via, err = m.group.dialTCP(ctx, dst)
+		out, via, err = m.group.openTCP(ctx, dst, m.Noise)
 	}
 	if err != nil {
 		return
@@ -456,8 +521,8 @@ func (e *Engine) relayUDP(conn net.Conn, uid int, r *routes, m *room, dst netip.
 	var err error
 	if m.Kind == RoomDirect {
 		out, err = directLink{}.DialUDP(ctx)
-	} else if via, err = m.group.wait(ctx); err == nil {
-		out, err = via.DialUDP(ctx)
+	} else {
+		out, via, err = m.group.openUDP(ctx, dst, m.Noise)
 	}
 	if err != nil {
 		return
@@ -602,7 +667,7 @@ func (e *Engine) State() string {
 			rooms[id] = linkState{State: "on"}
 		}
 	}
-	b, _ := json.Marshal(map[string]any{"rooms": rooms, "up": e.total.up.Load(), "down": e.total.down.Load(), "open": e.open.Load()})
+	b, _ := json.Marshal(map[string]any{"rooms": rooms, "up": e.total.up.Load(), "down": e.total.down.Load(), "open": e.open.Load(), "spare": r.dns.spare()})
 	return string(b)
 }
 

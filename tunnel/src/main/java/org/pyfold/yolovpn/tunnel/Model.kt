@@ -19,6 +19,9 @@ data class Settings(
     val allow: List<String> = emptyList(),
     val trackers: Boolean = true,
     val prefer: String = "auto",
+    /** the second network next to Wi-Fi: off, guard, sum */
+    val twin: String = "off",
+    val spareDns: Boolean = true,
     val pauseOnMobile: Boolean = false,
     val trusted: List<Trusted> = emptyList(),
     val subscriptions: List<String> = emptyList(),
@@ -42,6 +45,7 @@ data class Room(
     val servers: List<String> = emptyList(),
     val entry: String = "",
     val exit: String = "",
+    val noise: Boolean = false,
 ) {
     companion object {
         const val DIRECT = "direct"
@@ -68,6 +72,9 @@ data class Dns(val title: String, val address: String, val name: String) {
             Dns("AdGuard", "94.140.14.14", "dns.adguard-dns.com"),
             Dns("Mullvad", "194.242.2.2", "dns.mullvad.net"),
         )
+
+        /** Asked when the chosen one is silent. */
+        fun spare(chosen: Dns) = all.drop(1).first { it.address != chosen.address }
     }
 }
 
@@ -106,7 +113,7 @@ data class TunnelState(
 enum class Phase { OFF, SEARCH, ON, PAUSED, FAIL }
 
 @Serializable
-data class CoreState(val rooms: Map<String, LinkState> = emptyMap(), val up: Long = 0, val down: Long = 0, val open: Long = 0)
+data class CoreState(val rooms: Map<String, LinkState> = emptyMap(), val up: Long = 0, val down: Long = 0, val open: Long = 0, val spare: Boolean = false)
 
 @Serializable
 data class LinkState(
@@ -116,6 +123,9 @@ data class LinkState(
     val state: String = "",
     val error: String = "",
     val pings: Map<String, Int> = emptyMap(),
+    val session: Boolean = false,
+    val owner: Boolean = false,
+    val second: Boolean = false,
 )
 
 @Serializable

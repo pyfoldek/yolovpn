@@ -57,6 +57,18 @@ data class SshForm(
     val error: String = "",
 )
 
+@Serializable
+@Immutable
+data class Guest(val id: String, val name: String, val until: Long = 0, val limit: Long = 0, val used: Long = 0, val open: Boolean = true)
+
+/** The guests of one server, as it has told them. */
+@Serializable
+@Immutable
+data class Guests(val server: String = "", val guests: List<Guest> = emptyList(), val link: String = "", val error: String = "", val busy: Boolean = false)
+
+@Serializable
+private data class GuestRequest(val op: String, val name: String = "", val days: Int = 0, val gb: Double = 0.0, val id: String = "")
+
 /** Everything that the screens show, in one piece, so that they can be drawn without a phone. */
 @Immutable
 data class Ui(
@@ -70,6 +82,7 @@ data class Ui(
     val message: String = "",
     val busy: Boolean = false,
     val ssh: SshForm? = null,
+    val guests: Guests? = null,
 )
 
 @Serializable
@@ -81,11 +94,12 @@ class Model(app: Application) : AndroidViewModel(app) {
     private data class Own(
         val speed: Speed = Speed(), val apps: List<AppInfo> = emptyList(), val flows: List<Flow> = emptyList(), val checkup: Checkup? = null,
         val checking: Boolean = false, val message: String = "", val busy: Boolean = false, val ssh: SshForm? = null,
+        val guests: Guests? = null,
     )
 
     private val own = MutableStateFlow(Own())
 
-    private fun join(s: Settings, t: TunnelState, o: Own) = Ui(s, t, o.speed, o.apps, o.flows, o.checkup, o.checking, o.message, o.busy, o.ssh)
+    private fun join(s: Settings, t: TunnelState, o: Own) = Ui(s, t, o.speed, o.apps, o.flows, o.checkup, o.checking, o.message, o.busy, o.ssh, o.guests)
     val ui: StateFlow<Ui> = combine(hub.settings, hub.state, own, ::join)
         .stateIn(viewModelScope, SharingStarted.Eagerly, join(hub.settings.value, hub.state.value, own.value))
 
@@ -158,6 +172,31 @@ class Model(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             val c = runCatching { json.decodeFromString(Checkup.serializer(), hub.tunnel!!.check()) }.getOrNull()
             own.update { it.copy(checking = false, checkup = c) }
+        }
+    }
+
+    // --- guests
+
+    fun guests(server: String?) {
+        own.update { it.copy(guests = server?.let { id -> Guests(id) }) }
+        if (server != null) askGuests(GuestRequest("list"))
+    }
+
+    fun invite(name: String, days: Int, gb: Int) = askGuests(GuestRequest("add", name, days, gb.toDouble()))
+    fun dismiss(id: String) = askGuests(GuestRequest("remove", id = id))
+    fun closeInvitation() = own.update { it.copy(guests = it.guests?.copy(link = "")) }
+
+    private fun askGuests(r: GuestRequest) {
+        val before = own.value.guests ?: return
+        if (before.busy) return
+        own.update { it.copy(guests = before.copy(busy = true, error = "")) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val got = runCatching { json.decodeFromString(Guests.serializer(), hub.tunnel!!.guests(before.server, json.encodeToString(r))) }.getOrElse { Guests(error = "Сервер не ответил") }
+            own.update { o ->
+                if (o.guests?.server != before.server) return@update o
+                val list = if (got.error.isEmpty() || got.guests.isNotEmpty()) got.guests else before.guests
+                o.copy(guests = Guests(before.server, list, got.link, got.error))
+            }
         }
     }
 

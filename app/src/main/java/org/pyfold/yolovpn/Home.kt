@@ -82,7 +82,7 @@ fun HomeScreen(ui: Ui, onPower: () -> Unit, onSettings: () -> Unit, onTab: (Tab)
                 Text(
                     when {
                         ui.settings.servers.isEmpty() -> "Добавь сервер, и можно включать"
-                        on && server != null -> server.name + " · " + kindName(link?.kind.orEmpty()) + " · " + link?.ping + " мс"
+                        on && server != null -> server.name + " · " + kindName(link?.kind.orEmpty()) + " · " + link?.ping + " мс" + (if (link?.second == true) " · две сети" else "") + (if (t.core.spare) " · запасной DNS" else "")
                         t.phase == Phase.PAUSED -> "Для этой сети задана пауза"
                         t.error.isNotEmpty() -> t.error
                         t.phase == Phase.SEARCH -> "Проверяю " + plural(ui.settings.servers.sumOf { it.links.size }, "путь", "пути", "путей")

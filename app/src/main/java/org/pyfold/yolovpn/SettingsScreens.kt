@@ -44,7 +44,7 @@ fun SettingsScreen(ui: Ui, back: () -> Unit, open: (String) -> Unit) {
             Group {
                 Line("Вид", text = "Цвет, форма, плотность, значок", icon = D.drawable.ic_palette, onClick = { open("look") })
                 Line("Приватность", text = "DNS, трекеры, блокировка", icon = D.drawable.ic_key, onClick = { open("privacy") })
-                Line("Сеть и сценарии", text = "Обход, доверенные Wi-Fi", icon = D.drawable.ic_route, onClick = { open("network") })
+                Line("Сеть и сценарии", text = "Маскировка, две сети, доверенные Wi-Fi", icon = D.drawable.ic_route, onClick = { open("network") })
             }
         }
         item { Group { Line("О приложении", text = "Версия ${BuildConfigVersion.name}", icon = D.drawable.ic_info, onClick = { open("about") }) } }
@@ -52,7 +52,7 @@ fun SettingsScreen(ui: Ui, back: () -> Unit, open: (String) -> Unit) {
 }
 
 object BuildConfigVersion {
-    const val name = "0.1.0"
+    const val name = "0.2.0"
 }
 
 @Composable
@@ -157,6 +157,7 @@ fun PrivacyScreen(ui: Ui, change: ((Settings) -> Settings) -> Unit, outside: Out
         item {
             Group(title = "DNS, всегда зашифрован") {
                 for (d in Dns.all) Pick(d.title, s.dns.address == d.address, d.address) { change { it.copy(dns = d) } }
+                Toggle("Запасной DNS", s.spareDns, Dns.spare(s.dns).title + " через туннель, если основной молчит", D.drawable.ic_refresh) { v -> change { it.copy(spareDns = v) } }
             }
         }
         item {
@@ -192,8 +193,15 @@ fun NetworkScreen(ui: Ui, change: ((Settings) -> Settings) -> Unit, back: () -> 
     Page("Сеть и сценарии", back) {
         item {
             Group(title = "Какой путь пробовать первым") {
-                Pick("Сам решай", s.prefer == "auto", "Быстрый, а если его глушат, то незаметный", D.drawable.ic_tune) { change { it.copy(prefer = "auto") } }
+                Pick("Сам решай", s.prefer == "auto", "Помнит, что работает в каждой сети, и меняет маскировку на ходу", D.drawable.ic_tune) { change { it.copy(prefer = "auto") } }
                 Pick("Незаметный", s.prefer == "stealth", "Reality, для сетей с жёсткими блокировками", D.drawable.ic_visibility_off) { change { it.copy(prefer = "stealth") } }
+            }
+        }
+        item {
+            Group(title = "Две сети сразу") {
+                Pick("Выключено", s.twin == "off", "Только та сеть, которую выбрал телефон", D.drawable.ic_wifi) { change { it.copy(twin = "off") } }
+                Pick("Подстраховка", s.twin == "guard", "Мобильная сеть помогает, когда Wi-Fi подводит. Звонки идут по обеим", D.drawable.ic_shield) { change { it.copy(twin = "guard") } }
+                Pick("Складывать", s.twin == "sum", "Большие загрузки идут по обеим сетям и тратят мобильный трафик", D.drawable.ic_speed) { change { it.copy(twin = "sum") } }
             }
         }
         item {

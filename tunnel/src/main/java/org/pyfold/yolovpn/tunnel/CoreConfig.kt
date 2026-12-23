@@ -15,7 +15,7 @@ val json = Json {
 }
 
 /** The settings as the core wants them. [uid] finds the app of a package, null if it is not installed. */
-fun Settings.toCore(uid: (String) -> Int?): String = buildJsonObject {
+fun Settings.toCore(network: String = "", lessons: JsonObject? = null, uid: (String) -> Int?): String = buildJsonObject {
     put("servers", buildJsonArray { servers.forEach { add(json.encodeToJsonElement(Server.serializer(), it)) } })
     put("rooms", buildJsonArray {
         rooms.forEach { r ->
@@ -27,6 +27,7 @@ fun Settings.toCore(uid: (String) -> Int?): String = buildJsonObject {
                 put("servers", buildJsonArray { known.forEach { add(it) } })
                 put("entry", r.entry)
                 put("exit", r.exit)
+                put("noise", r.noise)
             })
         }
     })
@@ -40,6 +41,16 @@ fun Settings.toCore(uid: (String) -> Int?): String = buildJsonObject {
     put("allow", buildJsonArray { allow.forEach { add(it) } })
     put("trackers", trackers)
     put("prefer", prefer)
+    put("twin", twin)
+    if (spareDns) {
+        val d = Dns.spare(dns)
+        put("backup", buildJsonObject {
+            put("address", d.address)
+            put("name", d.name)
+        })
+    }
+    if (network.isNotEmpty()) put("network", network)
+    if (lessons != null) put("lessons", lessons)
 }.toString()
 
 /** Apps that go past the tunnel altogether, at the full speed of the network. */

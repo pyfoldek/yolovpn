@@ -14,15 +14,41 @@ import javax.crypto.spec.GCMParameterSpec
 /** One file, encrypted with a key that does not leave the Keystore. Written by the screens, read by the tunnel too. */
 class Store(context: Context) {
     private val file = AtomicFile(File(context.noBackupFilesDir, "settings"))
+    private val notes = AtomicFile(File(context.noBackupFilesDir, "networks"))
+
+    /** What the tunnel has learned about networks. Only the tunnel uses it. */
+    fun lessons(): String = runCatching { open(notes) }.getOrDefault("")
+    fun lessons(text: String) {
+        runCatching { seal(notes, text) }
+    }
+
+    private fun open(f: AtomicFile): String {
+        val b = f.readFully()
+        val cipher = Cipher.getInstance(MODE)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 0, 12))
+        return String(cipher.doFinal(b, 12, b.size - 12))
+    }
+
+    private fun seal(f: AtomicFile, text: String) {
+        val cipher = Cipher.getInstance(MODE)
+        cipher.init(Cipher.ENCRYPT_MODE, key())
+        val body = cipher.doFinal(text.toByteArray())
+        val out = f.startWrite()
+        try {
+            out.write(cipher.iv)
+            out.write(body)
+            f.finishWrite(out)
+        } catch (e: Exception) {
+            f.failWrite(out)
+            throw e
+        }
+    }
 
     @Synchronized
     fun load(): Settings {
         if (!file.baseFile.exists()) return Settings()
         return try {
-            val b = file.readFully()
-            val cipher = Cipher.getInstance(MODE)
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, b, 0, 12))
-            json.decodeFromString(Settings.serializer(), String(cipher.doFinal(b, 12, b.size - 12)))
+            json.decodeFromString(Settings.serializer(), open(file))
         } catch (e: Exception) {
             // never overwrite what could not be read: it may be readable again
             file.baseFile.copyTo(File(file.baseFile.path + ".unreadable"), overwrite = true)
@@ -31,20 +57,7 @@ class Store(context: Context) {
     }
 
     @Synchronized
-    fun save(s: Settings) {
-        val cipher = Cipher.getInstance(MODE)
-        cipher.init(Cipher.ENCRYPT_MODE, key())
-        val body = cipher.doFinal(json.encodeToString(Settings.serializer(), s).toByteArray())
-        val out = file.startWrite()
-        try {
-            out.write(cipher.iv)
-            out.write(body)
-            file.finishWrite(out)
-        } catch (e: Exception) {
-            file.failWrite(out)
-            throw e
-        }
-    }
+    fun save(s: Settings) = seal(file, json.encodeToString(Settings.serializer(), s))
 
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

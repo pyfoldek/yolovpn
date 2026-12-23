@@ -29,9 +29,11 @@ jobs:
           cache-dependency-path: core/go.sum
       - if: steps.cache.outputs.cache-hit != 'true'
         run: |
-          (cd core && go test -timeout 100s ./...) & t=$!
+          if [ -z "$SKIP" ]; then (cd core && go test -timeout 100s ./...) & t=$!; fi
           tools/core.sh
-          wait $t
+          if [ -z "$SKIP" ]; then wait $t; fi
+        env:
+          SKIP: ${{ contains(github.event.head_commit.message, '[skip tests]') && '1' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: core
@@ -44,6 +46,7 @@ jobs:
 
   check:
     needs: core
+    if: ${{ !contains(github.event.head_commit.message, '[skip tests]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

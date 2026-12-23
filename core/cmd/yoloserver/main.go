@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -24,6 +25,7 @@ import (
 	"syscall"
 
 	awgtun "github.com/amnezia-vpn/amneziawg-go/v3/tun"
+	"golang.org/x/sys/unix"
 	"yolovpn/core"
 	"yolovpn/core/server"
 )
@@ -52,7 +54,7 @@ CPUWeight=50
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=/run
+ReadWritePaths=/run /etc/yolovpn
 ProtectHome=yes
 PrivateTmp=yes
 ProtectKernelModules=yes
@@ -79,6 +81,14 @@ func main() {
 			name = os.Args[2]
 		}
 		err = add(name)
+	case "upgrade":
+		// a newer program in place of the one that runs
+		var self string
+		if self, err = os.Executable(); err == nil {
+			if err = place(self); err == nil {
+				err = exec.Command("systemctl", "restart", "yolovpn").Run()
+			}
+		}
 	case "run":
 		err = run()
 	case "down":
@@ -321,14 +331,36 @@ func run() error {
 	if err := rules(c, true); err != nil {
 		return err
 	}
+	h := server.NewHub(c, d, func() error { return save(c) })
 	if c.Reality != nil {
-		closed := server.Private
-		x, err := c.Xray(closed)
+		x, err := c.Xray(server.Private)
 		if err != nil {
 			return err
 		}
 		defer x.Close()
+		h.Xray = x
 	}
+	lc := net.ListenConfig{Control: func(_, _ string, r syscall.RawConn) error {
+		return r.Control(func(fd uintptr) {
+			// what waits in the system can't move to another way, so little of it should
+			_ = unix.SetsockoptInt(int(fd), unix.IPPROTO_TCP, unix.TCP_NOTSENT_LOWAT, 128<<10)
+		})
+	}}
+	l, err := lc.Listen(context.Background(), "tcp4", core.SessionAt.String())
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	u, err := net.ListenUDP("udp4", net.UDPAddrFromAddrPort(core.SessionAt))
+	if err != nil {
+		return err
+	}
+	defer u.Close()
+	_ = u.SetReadBuffer(4 << 20)
+	_ = u.SetWriteBuffer(4 << 20)
+	go h.Serve(l)
+	go h.ServeUDP(u)
+	go h.Watch()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 	select {
@@ -368,7 +400,11 @@ func rules(c *server.Config, on bool) error {
 		_ = ipt("-X", "YOLOVPN")
 		return nil
 	}
+	at := core.SessionAt
 	steps := [][]string{{"-N", "YOLOVPN"}}
+	for _, p := range []string{"tcp", "udp"} {
+		steps = append(steps, []string{"-A", "YOLOVPN", "-d", at.Addr().String(), "-p", p, "--dport", strconv.Itoa(int(at.Port())), "-j", "ACCEPT"})
+	}
 	// the public address of this machine is as open to clients as to everyone
 	if ip := net.ParseIP(c.Host); ip != nil && ip.To4() != nil {
 		steps = append(steps, []string{"-A", "YOLOVPN", "-d", c.Host, "-j", "ACCEPT"},
@@ -401,7 +437,7 @@ func nftRules(on bool) error {
 	cmd := exec.Command("nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(`table ip yolovpn {
  chain forward { type filter hook forward priority 0; iifname "yolo0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } drop; }
- chain input { type filter hook input priority 0; iifname "yolo0" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 172.16.0.0/12, 192.168.0.0/16 } drop; }
+ chain input { type filter hook input priority 0; iifname "yolo0" ip daddr 10.77.0.1 meta l4proto { tcp, udp } th dport 7070 accept; iifname "yolo0" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 172.16.0.0/12, 192.168.0.0/16 } drop; }
  chain nat { type nat hook postrouting priority 100; ip saddr 10.77.0.0/24 oifname != "yolo0" masquerade; }
 }`)
 	if out, err := cmd.CombinedOutput(); err != nil {

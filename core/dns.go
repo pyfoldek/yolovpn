@@ -92,17 +92,25 @@ type idleConn struct {
 	since time.Time
 }
 
-// resolver answers the questions of the system: from the lists, from memory or through a tunnel.
-type resolver struct {
-	conf  DNSConfig
-	mu    sync.Mutex
-	cache map[string]cached
-	idle  map[*group][]idleConn
-	names map[netip.Addr]string
+// place is where a connection to a DNS goes.
+type place struct {
+	g     *group
+	spare bool
 }
 
-func newResolver(c DNSConfig) *resolver {
-	return &resolver{conf: c, cache: map[string]cached{}, idle: map[*group][]idleConn{}, names: map[netip.Addr]string{}}
+// resolver answers the questions of the system: from the lists, from memory or through a tunnel.
+type resolver struct {
+	conf   DNSConfig
+	backup *DNSConfig
+	down   time.Time // until then the spare one is asked
+	mu     sync.Mutex
+	cache  map[string]cached
+	idle   map[place][]idleConn
+	names  map[netip.Addr]string
+}
+
+func newResolver(c DNSConfig, backup *DNSConfig) *resolver {
+	return &resolver{conf: c, backup: backup, cache: map[string]cached{}, idle: map[place][]idleConn{}, names: map[netip.Addr]string{}}
 }
 
 func (r *resolver) name(ip netip.Addr) string {
@@ -181,12 +189,41 @@ func (r *resolver) remember(key, name string, m *dns.Msg) {
 	}
 }
 
+func (r *resolver) spare() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return time.Now().Before(r.down)
+}
+
+// ask goes to the DNS, and to the spare one through the same tunnel if there is no answer.
 func (r *resolver) ask(ctx context.Context, g *group, query []byte) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	if r.backup == nil {
+		return r.askAt(ctx, place{g, false}, query, 8*time.Second)
+	}
+	if !r.spare() {
+		if b, err := r.askAt(ctx, place{g, false}, query, 2500*time.Millisecond); err == nil {
+			return b, nil
+		}
+	}
+	b, err := r.askAt(ctx, place{g, true}, query, 6*time.Second)
+	if err == nil {
+		// the tunnel works, so it is the DNS that does not. In a minute it gets another chance
+		r.mu.Lock()
+		if !time.Now().Before(r.down) {
+			r.down = time.Now().Add(time.Minute)
+		}
+		r.mu.Unlock()
+	}
+	return b, err
+}
+
+func (r *resolver) askAt(ctx context.Context, at place, query []byte, limit time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	g := at.g
 	var last error
 	for try := 0; try < 3 && ctx.Err() == nil; try++ {
-		c, fresh, err := r.conn(ctx, g)
+		c, fresh, err := r.conn(ctx, at)
 		if err != nil {
 			return nil, err
 		}
@@ -199,8 +236,8 @@ func (r *resolver) ask(ctx context.Context, g *group, query []byte) ([]byte, err
 			}
 			c.since = time.Now()
 			r.mu.Lock()
-			if len(r.idle[g]) < 4 {
-				r.idle[g] = append(r.idle[g], c)
+			if len(r.idle[at]) < 4 {
+				r.idle[at] = append(r.idle[at], c)
 				r.mu.Unlock()
 			} else {
 				r.mu.Unlock()
@@ -219,11 +256,15 @@ func (r *resolver) ask(ctx context.Context, g *group, query []byte) ([]byte, err
 	return nil, last
 }
 
-func (r *resolver) conn(ctx context.Context, g *group) (idleConn, bool, error) {
+func (r *resolver) conn(ctx context.Context, at place) (idleConn, bool, error) {
+	g, conf := at.g, r.conf
+	if at.spare {
+		conf = *r.backup
+	}
 	r.mu.Lock()
-	for l := r.idle[g]; len(l) > 0; l = r.idle[g] {
+	for l := r.idle[at]; len(l) > 0; l = r.idle[at] {
 		c := l[len(l)-1]
-		r.idle[g] = l[:len(l)-1]
+		r.idle[at] = l[:len(l)-1]
 		if time.Since(c.since) < 8*time.Second && (g == nil || g.cur.Load() == c.via) {
 			r.mu.Unlock()
 			return c, false, nil
@@ -231,12 +272,12 @@ func (r *resolver) conn(ctx context.Context, g *group) (idleConn, bool, error) {
 		go c.Close()
 	}
 	r.mu.Unlock()
-	ip, err := netip.ParseAddr(r.conf.Address)
+	ip, err := netip.ParseAddr(conf.Address)
 	if err != nil {
 		return idleConn{}, false, err
 	}
 	port := uint16(53)
-	if r.conf.Name != "" {
+	if conf.Name != "" {
 		port = 853
 	}
 	var c net.Conn
@@ -249,8 +290,8 @@ func (r *resolver) conn(ctx context.Context, g *group) (idleConn, bool, error) {
 	if err != nil {
 		return idleConn{}, false, err
 	}
-	if r.conf.Name != "" {
-		t := tls.Client(c, &tls.Config{ServerName: r.conf.Name, MinVersion: tls.VersionTLS12})
+	if conf.Name != "" {
+		t := tls.Client(c, &tls.Config{ServerName: conf.Name, MinVersion: tls.VersionTLS12})
 		if err := withTimeout(ctx, 5*time.Second, c, t.Handshake); err != nil {
 			_ = c.Close()
 			return idleConn{}, false, err

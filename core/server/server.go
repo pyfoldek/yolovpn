@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
 	"github.com/amnezia-vpn/amneziawg-go/v3/device"
@@ -50,6 +51,18 @@ type Client struct {
 	Preshared string `json:"preshared"`
 	Address   string `json:"address"`
 	UUID      string `json:"uuid"`
+	// Owner may invite guests. The first client is the one that the server was made for.
+	Owner bool `json:"owner,omitempty"`
+	Guest bool `json:"guest,omitempty"`
+	// Until is when the access of a guest ends, Limit is how many bytes it has, both without an end if 0
+	Until int64 `json:"until,omitempty"`
+	Limit int64 `json:"limit,omitempty"`
+	Used  int64 `json:"used,omitempty"`
+}
+
+// Open says whether the client may still connect.
+func (k *Client) Open() bool {
+	return (k.Until == 0 || time.Now().Unix() < k.Until) && (k.Limit == 0 || k.Used < k.Limit)
 }
 
 func number(from, to int) int {
@@ -156,6 +169,10 @@ func hexed(s string) string {
 	return hex.EncodeToString(b)
 }
 
+func (k *Client) peer() string {
+	return fmt.Sprintf("public_key=%s\npreshared_key=%s\nallowed_ip=%s/32\n", hexed(k.PublicKey), hexed(k.Preshared), k.Address)
+}
+
 // Device runs the AmneziaWG side on a tun.
 func (c *Config) Device(t awgtun.Device) (*device.Device, error) {
 	d := device.NewDevice(t, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
@@ -166,7 +183,9 @@ func (c *Config) Device(t awgtun.Device) (*device.Device, error) {
 	}
 	b.WriteString("replace_peers=true\n")
 	for _, k := range c.Clients {
-		fmt.Fprintf(&b, "public_key=%s\npreshared_key=%s\nallowed_ip=%s/32\n", hexed(k.PublicKey), hexed(k.Preshared), k.Address)
+		if k.Open() {
+			b.WriteString(k.peer())
+		}
 	}
 	err := d.IpcSet(b.String())
 	if err == nil {
@@ -188,15 +207,20 @@ func (c *Config) Xray(closed []string) (*xcore.Instance, error) {
 	r := c.Reality
 	var users []any
 	for _, k := range c.Clients {
-		users = append(users, map[string]any{"id": k.UUID, "flow": "xtls-rprx-vision"})
+		if k.Open() {
+			users = append(users, map[string]any{"id": k.UUID, "flow": "xtls-rprx-vision", "email": k.Address})
+		}
 	}
 	freedom := map[string]any{"domainStrategy": "UseIPv4"}
 	if len(closed) > 0 {
-		freedom["firewall"] = []any{map[string]any{"action": "block", "ip": closed}, map[string]any{"action": "allow"}}
+		freedom["firewall"] = []any{map[string]any{"action": "allow", "ip": []string{core.SessionAt.Addr().String()}, "port": int(core.SessionAt.Port())},
+			map[string]any{"action": "block", "ip": closed}, map[string]any{"action": "allow"}}
 	}
 	j, _ := json.Marshal(map[string]any{
-		"log": map[string]any{"loglevel": "none", "access": "none"},
-		"inbounds": []any{map[string]any{"listen": r.Listen, "port": r.Port, "protocol": "vless",
+		"log":    map[string]any{"loglevel": "none", "access": "none"},
+		"stats":  map[string]any{},
+		"policy": map[string]any{"levels": map[string]any{"0": map[string]any{"statsUserUplink": true, "statsUserDownlink": true}}},
+		"inbounds": []any{map[string]any{"tag": inboundTag, "listen": r.Listen, "port": r.Port, "protocol": "vless",
 			"settings": map[string]any{"clients": users, "decryption": "none"},
 			"streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{
 				"target": r.Target, "serverNames": []string{r.ServerName}, "privateKey": r.Key, "shortIds": []string{r.ShortID}}}}},

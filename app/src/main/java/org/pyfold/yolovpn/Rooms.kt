@@ -263,6 +263,11 @@ private fun RoomSheet(ui: Ui, r: Room, names: Map<String, AppInfo>, onMove: (Str
                 }
             }
         }
+        if (r.kind == Room.VPN || r.kind == Room.CHAIN) {
+            Group {
+                Toggle("Белый шум", r.noise, "Прячет ритм и размер трафика. Около 60 МБ в час, пока комната в деле. Работает со своим сервером", D.drawable.ic_visibility_off) { onRoom(r.copy(noise = it)) }
+            }
+        }
         val apps = s.apps.filterValues { it == r.id }.keys.mapNotNull { names[it] }.sortedBy { it.title }
         if (apps.isNotEmpty()) {
             Group(title = "Приложения") {
