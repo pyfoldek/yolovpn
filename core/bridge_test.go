@@ -152,7 +152,8 @@ func TestLive(t *testing.T) {
 			}
 			old := st.onEmpty
 			lost := 0
-			st.onEmpty = func() { lost++; old() }
+			opened := time.Now()
+			st.onEmpty = func() { lost++; t.Log("closed after", time.Since(opened)); old() }
 			p := make([]byte, 256)
 			if n, err := c.Read(p); err != nil || !strings.HasPrefix(string(p[:n]), "SSH-") {
 				t.Fatal("no greeting", err)
