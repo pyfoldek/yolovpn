@@ -10,8 +10,10 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"strings"
 	"time"
 
+	"github.com/miekg/dns"
 	xtun "github.com/xtls/xray-core/proxy/tun"
 	"yolovpn/core"
 )
@@ -33,6 +35,7 @@ func main() {
 	target := flag.String("target", "", "")
 	sni := flag.String("sni", "", "")
 	out := flag.String("out", "", "where to keep the link")
+	resolver := flag.String("dns", "", "DNS to check with: address,name")
 	in := flag.String("check", "", "file with a link to check")
 	flag.Parse()
 	if *in != "" {
@@ -41,7 +44,7 @@ func main() {
 		s, err := core.Import(string(b))
 		check(err)
 		for _, l := range s[0].Links {
-			try(core.Server{ID: "x", Name: l.Name, Links: []core.LinkConf{l}})
+			try(core.Server{ID: "x", Name: l.Name, Links: []core.LinkConf{l}}, *resolver)
 		}
 		return
 	}
@@ -90,8 +93,11 @@ type nobody struct{}
 func (nobody) OwnerUID(int, netip.AddrPort, netip.AddrPort) int { return 1 }
 func (nobody) Changed()                                         {}
 
-func try(s core.Server) {
+func try(s core.Server, resolver string) {
 	c, _ := core.ParseConfig("{}")
+	if a, n, ok := strings.Cut(resolver, ","); ok {
+		c.DNS = core.DNSConfig{Address: a, Name: n}
+	}
 	c.Servers, c.Rooms, c.Default = []core.Server{s}, []core.Room{{ID: "r", Kind: core.RoomVPN}}, "r"
 	a, b := make(chan []byte, 4096), make(chan []byte, 4096)
 	start := time.Now()
@@ -126,6 +132,23 @@ func try(s core.Server) {
 		}
 		time.AfterFunc(8*time.Second, func() { c.Close() })
 		return c
+	}
+	// the DNS, as an app asks it
+	for _, name := range []string{"example.com.", "doubleclick.net."} {
+		c := dial("172.19.0.2:53")
+		if c == nil {
+			break
+		}
+		q := new(dns.Msg)
+		q.SetQuestion(name, dns.TypeA)
+		t := time.Now()
+		dc := dns.Conn{Conn: c}
+		_ = dc.WriteMsg(q)
+		if m, err := dc.ReadMsg(); err != nil {
+			fmt.Println("dns:", name, err)
+		} else {
+			fmt.Println("dns:", name, dns.RcodeToString[m.Rcode], m.Answer, time.Since(t).Round(time.Millisecond))
+		}
 	}
 	// which address the world sees
 	if c := dial("1.1.1.1:80"); c != nil {

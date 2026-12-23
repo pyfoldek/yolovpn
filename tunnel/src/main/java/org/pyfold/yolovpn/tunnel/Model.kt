@@ -1,5 +1,6 @@
 package org.pyfold.yolovpn.tunnel
 
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -12,7 +13,8 @@ data class Settings(
     /** package -> room id */
     val apps: Map<String, String> = emptyMap(),
     val home: String = Room.FAST,
-    val dns: Dns = Dns.all.first(),
+    // was "dns" in 0.1.0, where Quad9 was the first choice
+    @SerialName("resolver") val dns: Dns = Dns.all.first(),
     val block: List<String> = emptyList(),
     val allow: List<String> = emptyList(),
     val trackers: Boolean = true,
@@ -60,6 +62,7 @@ data class Room(
 data class Dns(val title: String, val address: String, val name: String) {
     companion object {
         val all = listOf(
+            Dns("Мой DNS", "193.33.167.81", "dns.pyfold.org"),
             Dns("Quad9", "9.9.9.9", "dns.quad9.net"),
             Dns("Cloudflare", "1.1.1.1", "one.one.one.one"),
             Dns("AdGuard", "94.140.14.14", "dns.adguard-dns.com"),

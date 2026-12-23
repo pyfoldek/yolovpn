@@ -371,7 +371,9 @@ func rules(c *server.Config, on bool) error {
 	steps := [][]string{{"-N", "YOLOVPN"}}
 	// the public address of this machine is as open to clients as to everyone
 	if ip := net.ParseIP(c.Host); ip != nil && ip.To4() != nil {
-		steps = append(steps, []string{"-A", "YOLOVPN", "-d", c.Host, "-j", "ACCEPT"})
+		steps = append(steps, []string{"-A", "YOLOVPN", "-d", c.Host, "-j", "ACCEPT"},
+			// the same ports when Docker has already sent them on to a container
+			[]string{"-A", "YOLOVPN", "-m", "conntrack", "--ctstate", "DNAT", "--ctorigdst", c.Host, "-j", "ACCEPT"})
 	}
 	for _, p := range server.Private {
 		if !strings.Contains(p, ":") {
