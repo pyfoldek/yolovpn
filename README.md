@@ -1,20 +1,53 @@
-# YoloVPN
+<p align="center"><img src="docs/icon.svg" width="120" alt="YoloVPN"></p>
 
-VPN для Android, в котором у каждого приложения свой маршрут: быстрый, через два сервера, напрямую или никакого.
+<h1 align="center">YoloVPN</h1>
 
-- `core/` — ядро на Go: диспетчер, AmneziaWG, Xray, DNS, импорт, сервер (`cmd/yoloserver`) и его установка по SSH.
-- `tunnel/` — служба VPN в отдельном процессе и зашифрованные настройки.
-- `design/` — палитра, пружины, компоненты.
-- `app/` — экраны.
+<p align="center">VPN, в котором у каждого приложения свой маршрут:<br>быстрый, через два сервера, напрямую или никакого</p>
 
-## Сборка
+<p align="center">
+  <img src="https://img.shields.io/badge/Android-10%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white" alt="Android: 10+">
+</p>
 
-GitHub Actions, `.github/workflows/build.yml`. Локально: `tools/core.sh`, затем `./gradlew :app:assembleDebug`.
-Снимки экранов рисует `ScreensTest`, они лежат в артефакте `screens`.
+<p align="center"><a href="https://yolo.pyfold.org"><b>Скачать APK</b></a></p>
 
-Проверить ссылку с компьютера: `cd core && go run ./cmd/yolotool -check файл`.
+<p align="center">
+  <img src="docs/screens/home.webp" width="24%" alt="Главная">
+  <img src="docs/screens/rooms.webp" width="24%" alt="Комнаты">
+  <img src="docs/screens/servers.webp" width="24%" alt="Серверы">
+  <img src="docs/screens/light.webp" width="24%" alt="Светлая тема">
+</p>
+
+## Возможности
+
+- **Комнаты.** Приложения раскладываются по четырём маршрутам: «Быстрая», «Тихая» через два сервера, «Прямая» мимо VPN и «Глухая» без интернета
+- **Свои серверы.** AmneziaWG и Xray, импорт по ссылке, установка сервера по SSH прямо из приложения
+- **Шифрованный DNS** и проверка соединения
+- **Оформление.** Material You, палитры, скругление и плотность
 
 ## Чего VPN не делает
 
-Владелец сервера видит, к каким адресам идут подключения. Прямая комната идёт мимо VPN. Пока туннель не поднят,
-трафик останавливает только системная настройка «Блокировать соединения без VPN».
+- Владелец сервера видит, к каким адресам идут подключения
+- «Прямая» комната идёт мимо VPN
+- Пока туннель не поднят, трафик останавливает только системная настройка «Блокировать соединения без VPN»
+
+## Как устроен
+
+| Папка | Что внутри |
+|---|---|
+| `core/` | ядро на Go: диспетчер, AmneziaWG, Xray, DNS, импорт, сервер (`cmd/yoloserver`) и его установка по SSH |
+| `tunnel/` | служба VPN в отдельном процессе и зашифрованные настройки |
+| `design/` | палитра, пружины, компоненты |
+| `app/` | экраны |
+
+## Сборка
+
+```bash
+tools/core.sh
+./gradlew :app:assembleDebug
+```
+
+APK собирает и GitHub Actions. Снимки экранов рисует `ScreensTest`. Проверить ссылку с компьютера:
+
+```bash
+cd core && go run ./cmd/yolotool -check файл
+```
