@@ -68,6 +68,9 @@ type carrier struct {
 	ackR, ackC uint64
 	due, again bool
 	gone       bool
+	ping       bool // ask for a sign of life
+	asked      bool // and none has come yet
+	pong       int  // give one of this size
 }
 
 type Stream struct {
@@ -436,7 +439,7 @@ func (s *Stream) send(c *carrier) {
 				tell = tell || moved
 				break
 			}
-			if tell {
+			if tell || c.ping || c.pong > 0 {
 				break
 			}
 			if w.Buffered() > 0 || burst > 0 {
@@ -464,9 +467,20 @@ func (s *Stream) send(c *carrier) {
 			binary.BigEndian.PutUint64(ack[9:], s.used)
 			c.ackR, c.ackC, c.due, c.again = s.got, s.used, false, false
 		}
+		ping, pong := c.ping, c.pong
+		c.ping, c.pong = false, 0
 		s.mu.Unlock()
 		var err error
-		if tell {
+		if ping || pong > 0 {
+			want := 0
+			if ping {
+				want = 16 + rand.IntN(240)
+			}
+			n := max(pong, 16+rand.IntN(48))
+			err = writePad(w, n, want)
+			burst += n
+		}
+		if tell && err == nil {
 			_, err = w.Write(ack[:])
 			burst += len(ack)
 		}
@@ -485,6 +499,24 @@ func (s *Stream) send(c *carrier) {
 			s.drop(c)
 			return
 		}
+	}
+}
+
+// Ping asks the other side for a sign of life on every carrier. One that has not answered the last time is given up.
+func (s *Stream) Ping() {
+	s.mu.Lock()
+	var dead []*carrier
+	for _, c := range s.carriers {
+		if c.asked {
+			dead = append(dead, c)
+		} else {
+			c.ping, c.asked = true, true
+		}
+	}
+	s.cond.Broadcast()
+	s.mu.Unlock()
+	for _, c := range dead {
+		s.drop(c)
 	}
 }
 
@@ -566,6 +598,9 @@ func (s *Stream) frames(c *carrier) error {
 		if err != nil {
 			return err
 		}
+		s.mu.Lock()
+		c.asked = false
+		s.mu.Unlock()
 		switch kind {
 		case frameData:
 			if _, err := io.ReadFull(c.r, h[:10]); err != nil {
@@ -604,6 +639,12 @@ func (s *Stream) frames(c *carrier) error {
 			}
 			if _, err := c.r.Discard(int(binary.BigEndian.Uint16(h[:]))); err != nil {
 				return err
+			}
+			if want := int(binary.BigEndian.Uint16(h[2:])); want > 0 {
+				s.mu.Lock()
+				c.pong = min(want, 1024)
+				s.cond.Broadcast()
+				s.mu.Unlock()
 			}
 		case frameReset:
 			return errReset

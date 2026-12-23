@@ -17,8 +17,12 @@ type Config struct {
 	Trackers bool              `json:"trackers"`
 	// Traps answers for blocked names instead of denying that they exist.
 	Traps bool `json:"traps,omitempty"`
-	// Prefer is "auto", "speed" (AmneziaWG first), "stealth" (Reality first) or "call".
+	// Prefer is "auto", "speed" (AmneziaWG first), "stealth" (Reality first), "call" or "bridge".
 	Prefer string `json:"prefer"`
+	// Bypass is the bridge that Prefer "bridge" means: "cdn" or "sni".
+	Bypass string `json:"bypass,omitempty"`
+	// Local sends Russian sites past the VPN, from the rooms that lead through a server.
+	Local bool `json:"local,omitempty"`
 	// Network and Lessons are read once, at the start: where the phone is and what has worked in which network.
 	Network string                       `json:"network,omitempty"`
 	Lessons map[string]map[string]Lesson `json:"lessons,omitempty"`
@@ -58,7 +62,7 @@ type Server struct {
 
 // LinkConf is one way to reach a server.
 type LinkConf struct {
-	Kind string          `json:"kind"` // awg | xray
+	Kind string          `json:"kind"` // awg | xray | call | bridge
 	Name string          `json:"name"`
 	AWG  *AWGConf        `json:"awg,omitempty"`
 	Xray json.RawMessage `json:"xray,omitempty"`

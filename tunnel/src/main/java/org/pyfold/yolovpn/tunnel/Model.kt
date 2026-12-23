@@ -18,7 +18,15 @@ data class Settings(
     val block: List<String> = emptyList(),
     val allow: List<String> = emptyList(),
     val trackers: Boolean = true,
-    val prefer: String = "auto",
+    // was "prefer" up to 0.3.0, where the bypass did not exist: now it is what everybody starts with
+    @SerialName("way") val prefer: String = "bridge",
+    /** the way past the lists of allowed addresses: cdn or sni */
+    val bypass: String = "cdn",
+    /** Russian apps and sites go past the VPN */
+    val russian: Boolean = true,
+    val wall: Wall = Wall(),
+    /** the devices of the access point go through the VPN too, needs root */
+    val share: Boolean = false,
     /** the second network next to Wi-Fi: off, guard, sum */
     val twin: String = "off",
     val spareDns: Boolean = true,
@@ -112,6 +120,8 @@ data class TunnelState(
     val lockdown: Boolean = false,
     val alwaysOn: Boolean = false,
     val panic: Boolean = false,
+    /** what has become of sharing the VPN, empty if it is not shared */
+    val shared: String = "",
     val core: CoreState = CoreState(),
 )
 
@@ -119,7 +129,7 @@ data class TunnelState(
 enum class Phase { OFF, SEARCH, ON, PAUSED, FAIL }
 
 @Serializable
-data class CoreState(val rooms: Map<String, LinkState> = emptyMap(), val up: Long = 0, val down: Long = 0, val open: Long = 0, val spare: Boolean = false)
+data class CoreState(val rooms: Map<String, LinkState> = emptyMap(), val up: Long = 0, val down: Long = 0, val open: Long = 0, val spare: Boolean = false, val whitelist: Boolean = false)
 
 @Serializable
 data class LinkState(

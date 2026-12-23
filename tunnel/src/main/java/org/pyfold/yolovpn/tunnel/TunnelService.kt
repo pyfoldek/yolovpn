@@ -5,6 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.Context
+import android.content.BroadcastReceiver
 import android.content.pm.ServiceInfo
 import android.hardware.Sensor
 import android.hardware.SensorManager
@@ -18,6 +21,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
+import java.util.concurrent.Executors
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.RemoteCallbackList
@@ -101,7 +105,7 @@ class TunnelService : VpnService(), Platform {
 
     private fun start() {
         wanted = true
-        settings = store.load()
+        settings = load()
         // a panic only cuts off, it needs no server
         if (settings.servers.isEmpty() && !panic) return fail("Добавь сервер")
         state = state.copy(panic = panic)
@@ -113,6 +117,12 @@ class TunnelService : VpnService(), Platform {
             connectivity.registerDefaultNetworkCallback(networks, work)
         }
         apply()
+    }
+
+    /** The settings with every app in its room, also those that are there by themselves. */
+    private fun load(): Settings {
+        val s = store.load()
+        return s.copy(apps = s.placed(packageManager.getInstalledApplications(0).map { it.packageName }))
     }
 
     private fun togglePanic() {
@@ -146,8 +156,10 @@ class TunnelService : VpnService(), Platform {
         if (!wanted) return
         askSecond()
         listen()
+        tether()
         if (paused()) {
             closeEngine()
+            shareAgain()
             return set(state.copy(phase = Phase.PAUSED, error = "", since = 0, core = CoreState()))
         }
         val lockdown = isLockdownEnabled
@@ -166,6 +178,7 @@ class TunnelService : VpnService(), Platform {
                     running.attach(fd.detachFd())
                 }
                 outside = out
+                shareAgain()
             } else {
                 running.update(config)
             }
@@ -217,6 +230,7 @@ class TunnelService : VpnService(), Platform {
         }
         askSecond()
         listen()
+        tether()
         // turning the VPN off ends a panic too
         panic = false
         mark.delete()
@@ -234,6 +248,7 @@ class TunnelService : VpnService(), Platform {
         wanted = false
         askSecond()
         listen()
+        tether()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -249,6 +264,8 @@ class TunnelService : VpnService(), Platform {
             wanted = false
             askSecond()
             listen()
+            tether()
+            rooter.shutdown()
             closeEngine()
             thread.quitSafely()
         }
@@ -399,7 +416,7 @@ class TunnelService : VpnService(), Platform {
         val text = if (s.panic) "Паника: сеть отрезана" else when (s.phase) {
             Phase.ON -> if (settings.hideNotification) "Защищено" else {
                 val name = settings.servers.firstOrNull { it.id == link?.server }?.name.orEmpty()
-                "$name · ${when (link?.kind) { "awg" -> "AmneziaWG"; "call" -> "Под звонок"; else -> "Xray" }}"
+                "$name · ${when (link?.kind) { "awg" -> "AmneziaWG"; "call" -> "Под звонок"; "bridge" -> "Обход"; else -> "Xray" }}"
             }
             Phase.PAUSED -> "На паузе в этой сети"
             Phase.FAIL -> "Нет маршрута, трафик VPN остановлен"
@@ -424,6 +441,51 @@ class TunnelService : VpnService(), Platform {
             .addAction(Notification.Action.Builder(null, "Отключить", PendingIntent.getService(this, 1, stop, PendingIntent.FLAG_IMMUTABLE)).build())
             .addAction(Notification.Action.Builder(null, if (panic) "Вернуть сеть" else "Паника", PendingIntent.getService(this, 2, Intent(this, TunnelService::class.java).setAction(PANIC), PendingIntent.FLAG_IMMUTABLE)).build())
             .build()
+    }
+
+    // --- the access point
+
+    private val rooter = Executors.newSingleThreadExecutor()
+    private var tethering = false
+    private var tethered = emptyList<String>()
+    /** what the rules are made for, only for the thread of root */
+    private var sharing = false
+
+    private val tethers = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val now = intent.getStringArrayListExtra("tetherArray").orEmpty().sorted()
+            if (now == tethered) return
+            tethered = now
+            shareAgain()
+        }
+    }
+
+    /** Listens for the access point while the VPN is on and shared. */
+    private fun tether() {
+        val need = wanted && settings.share
+        if (need == tethering) return
+        tethering = need
+        if (need) {
+            val f = IntentFilter("android.net.conn.TETHER_STATE_CHANGED")
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(tethers, f, null, work, RECEIVER_EXPORTED) else registerReceiver(tethers, f, null, work)
+        } else {
+            unregisterReceiver(tethers)
+            tethered = emptyList()
+            shareAgain()
+        }
+    }
+
+    /** The rules name the tun, so they are made anew with every new one. */
+    private fun shareAgain() {
+        val devices = if (tethering && engine != null) tethered else emptyList()
+        rooter.execute {
+            if (devices.isEmpty() && !sharing) return@execute
+            val r = if (devices.isEmpty()) Share.off() else Share.on(devices, "172.19.0.2")
+            if (!r.ok) Share.off()
+            sharing = devices.isNotEmpty() && r.ok
+            val text = if (devices.isEmpty()) "" else if (r.ok) "Точка доступа идёт через VPN" else "Раздать не вышло: " + r.out.lines().last()
+            work.post { if (wanted) set(state.copy(shared = text)) }
+        }
     }
 
     // --- screens
@@ -454,10 +516,12 @@ class TunnelService : VpnService(), Platform {
 
         override fun guests(server: String, request: String): String = engine?.guests(server, request) ?: "{\"error\":\"Включи VPN\"}"
 
+        override fun bridges(server: String): String = engine?.bridges(server) ?: "{}"
+
         override fun reload() {
             work.post {
                 if (wanted) {
-                    settings = store.load()
+                    settings = load()
                     if (settings.servers.isEmpty() && !panic) fail("Добавь сервер") else apply()
                 }
             }

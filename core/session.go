@@ -181,7 +181,7 @@ func (g *group) detect(a *active) {
 		if g.cur.Load() != a {
 			return
 		}
-		c, _, caps, _, err := greet(g.ctx, a, &Hello{Kind: HelloProbe, Token: t}, 6*time.Second)
+		c, _, caps, _, err := greet(g.ctx, a, &Hello{Kind: HelloProbe, Token: t}, a.patience(6*time.Second))
 		if err == nil {
 			_ = c.Close()
 			v := int32(sessionYes)
@@ -300,7 +300,7 @@ func (g *group) revive(s *Stream, first *Hello, server string) {
 		if a.server.ID != server {
 			break
 		}
-		c, r, got, used, err := greet(ctx, a, s.hello(first), 6*time.Second)
+		c, r, got, used, err := greet(ctx, a, s.hello(first), a.patience(6*time.Second))
 		if err == nil {
 			s.mu.Lock()
 			s.greeted = true
@@ -378,7 +378,7 @@ func (g *group) setSecond(on bool) {
 }
 
 func (g *group) secondFor(s *Server) *active {
-	if g.twin.Load() == twinOff {
+	if g.twin.Load() == twinOff || g.slow() {
 		return nil
 	}
 	g.mu.Lock()
@@ -442,7 +442,7 @@ func (g *group) addSecond(s *Stream, first *Hello, server *Server) {
 		return
 	}
 	go func() {
-		c, r, got, used, err := greet(g.ctx, a, s.hello(first), 6*time.Second)
+		c, r, got, used, err := greet(g.ctx, a, s.hello(first), a.patience(6*time.Second))
 		if err != nil {
 			if !errors.Is(err, errGone) {
 				g.mu.Lock()
@@ -657,17 +657,21 @@ func disguise(l LinkConf, mask int) LinkConf {
 // admin sends a request to a server and returns its answer, both are JSON.
 func (g *group) admin(server, request string) (string, error) {
 	a := g.cur.Load()
-	if a == nil || a.server.ID != server || a.session.Load()&sessionOwner == 0 {
+	need := int32(sessionOwner)
+	if request == askBridges {
+		need = sessionYes
+	}
+	if a == nil || a.server.ID != server || a.session.Load()&need == 0 {
 		return "", errNoRoute
 	}
 	t, _ := a.server.token()
-	c, r, _, _, err := greet(g.ctx, a, &Hello{Kind: HelloAdmin, Token: t}, 8*time.Second)
+	c, r, _, _, err := greet(g.ctx, a, &Hello{Kind: HelloAdmin, Token: t}, a.patience(8*time.Second))
 	if err != nil {
 		return "", err
 	}
 	defer c.Close()
 	var out []byte
-	err = withTimeout(g.ctx, 12*time.Second, c, func() error {
+	err = withTimeout(g.ctx, 55*time.Second, c, func() error {
 		if err := WriteBlock(c, []byte(request)); err != nil {
 			return err
 		}
@@ -695,6 +699,12 @@ func ReadBlock(r io.Reader) ([]byte, error) {
 	_, err := io.ReadFull(r, b)
 	return b, err
 }
+
+// askBridges is the one request that guests may send too.
+const askBridges = `{"op":"bridges"}`
+
+// Bridges asks a server for its ways through networks with a list.
+func (e *Engine) Bridges(server string) string { return e.Guests(server, askBridges) }
 
 // Guests passes a request about guests on to a server.
 func (e *Engine) Guests(server, request string) string {

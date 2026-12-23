@@ -69,6 +69,7 @@ func (e *Engine) SetNetwork(id string)                 { e.e.SetNetwork(id) }
 func (e *Engine) SetSecond(on bool)                    { e.e.SetSecond(on) }
 func (e *Engine) Learned() string                      { return e.e.Learned() }
 func (e *Engine) Guests(server, request string) string { return e.e.Guests(server, request) }
+func (e *Engine) Bridges(server string) string         { return e.e.Bridges(server) }
 func (e *Engine) State() string                        { return e.e.State() }
 func (e *Engine) Flows() string                        { return e.e.Flows() }
 func (e *Engine) ClearFlows()                          { e.e.ClearFlows() }
@@ -113,4 +114,18 @@ func Provision(ssh string, i Installer) (string, error) {
 		return "", err
 	}
 	return list(core.Provision(s, i.Program, i.Step))
+}
+
+// Relay returns the way to a server over another machine, as a link of it.
+func Relay(server, address string) (string, error) {
+	var s core.Server
+	if err := json.Unmarshal([]byte(server), &s); err != nil {
+		return "", err
+	}
+	l, err := core.Relay(s, address)
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(l)
+	return string(b), err
 }

@@ -4,6 +4,8 @@
 //
 //	yoloserver install -host 192.0.2.1 [-reality-port 443 -target host:443 -sni host]
 //	yoloserver add <name>      one more client, prints its link
+//	yoloserver bridge cdn <domain> [port]   a way through networks with a list; the CDN takes it from that port
+//	yoloserver bridge sni <site> [port]
 //	yoloserver uninstall
 package main
 
@@ -81,6 +83,8 @@ func main() {
 			name = os.Args[2]
 		}
 		err = add(name)
+	case "bridge":
+		err = bridge(os.Args[2:])
 	case "upgrade":
 		// a newer program in place of the one that runs
 		var self string
@@ -232,6 +236,31 @@ func install(args []string) error {
 	return add("phone")
 }
 
+// bridge adds a way or changes it. The phones fetch it on their own.
+func bridge(args []string) error {
+	if len(args) < 2 {
+		return errors.New("bridge cdn <domain> [port] or bridge sni <site> [port]")
+	}
+	port := 0
+	if len(args) > 2 {
+		var err error
+		if port, err = strconv.Atoi(args[2]); err != nil {
+			return err
+		}
+	}
+	c, err := load()
+	if err != nil {
+		return err
+	}
+	if err = c.PutBridge(args[0], args[1], port); err != nil {
+		return err
+	}
+	if err = save(c); err != nil {
+		return err
+	}
+	return exec.Command("systemctl", "restart", "yolovpn").Run()
+}
+
 func place(self string) error {
 	if self != binary {
 		in, err := os.Open(self)
@@ -340,6 +369,7 @@ func run() error {
 		defer x.Close()
 		h.Xray = x
 	}
+	go h.StartBridges()
 	lc := net.ListenConfig{Control: func(_, _ string, r syscall.RawConn) error {
 		return r.Control(func(fd uintptr) {
 			// what waits in the system can't move to another way, so little of it should

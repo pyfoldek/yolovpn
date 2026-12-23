@@ -27,4 +27,19 @@ class CoreConfigTest {
         assertTrue(s.trackers)
         assertEquals(4, s.rooms.size)
     }
+
+    @Test
+    fun russianAppsAreOutsideUnlessTheyWereMoved() {
+        val installed = listOf("ru.rostel", "com.vkontakte.android", "org.example")
+        assertEquals(setOf("ru.rostel", "com.vkontakte.android"), Settings().let { it.copy(apps = it.placed(installed)).outside() })
+        assertEquals(setOf("ru.rostel"), Settings(apps = mapOf("com.vkontakte.android" to Room.FAST)).let { it.copy(apps = it.placed(installed)).outside() })
+        assertTrue(Settings(russian = false).placed(installed).isEmpty())
+    }
+
+    @Test
+    fun everybodyStartsWithTheBypass() {
+        val s = json.decodeFromString<Settings>("""{"prefer":"auto"}""")
+        assertEquals("bridge", s.prefer)
+        assertEquals("cdn", s.bypass)
+    }
 }

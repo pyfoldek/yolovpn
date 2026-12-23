@@ -148,7 +148,7 @@ func signature(cs []candidate, c *Config, extra string) string {
 	for _, k := range cs {
 		ls = append(ls, k.server.ID, k.server.Links[k.link])
 	}
-	b, _ := json.Marshal([]any{ls, c.DNS, c.Backup, c.Prefer, extra})
+	b, _ := json.Marshal([]any{ls, c.DNS, c.Backup, c.Prefer, c.Bypass, extra})
 	return string(b)
 }
 
@@ -432,10 +432,21 @@ func (e *Engine) HandleConnection(conn net.Conn, dest xnet.Destination) {
 		return
 	}
 	if udp {
+		if r.past(m, host) {
+			m = pastVPN
+		}
 		e.relayUDP(conn, uid, r, m, dst)
 	} else {
 		e.relayTCP(conn, uid, r, m, dst, host)
 	}
+}
+
+// pastVPN is where the Russian sites of the other rooms go.
+var pastVPN = &room{Room: Room{ID: RoomDirect, Kind: RoomDirect}}
+
+// past says whether a site is reached without the VPN. A chain is for hiding, so it lets nothing past.
+func (r *routes) past(m *room, host string) bool {
+	return r.conf.Local && m.Kind == RoomVPN && isRussian(host)
 }
 
 func (e *Engine) hostOf(r *routes, dst netip.AddrPort) string {
@@ -446,6 +457,28 @@ func (e *Engine) hostOf(r *routes, dst netip.AddrPort) string {
 }
 
 func (e *Engine) relayTCP(conn net.Conn, uid int, r *routes, m *room, dst netip.AddrPort, host string) {
+	first := make([]byte, 0, 2048)
+	if host == "" && dst.Port() == 443 {
+		// an app with a resolver of its own: the name is in the first message
+		first = first[:cap(first)]
+		_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		n, err := conn.Read(first)
+		_ = conn.SetReadDeadline(time.Time{})
+		if err != nil {
+			return
+		}
+		first = first[:n]
+		if h, err := ptls.SniffTLS(first); err == nil {
+			host = strings.ToLower(h.Domain())
+		}
+		if host != "" && r.filter.blocked(host) {
+			e.flow(uid, host, m.ID, true)
+			return
+		}
+	}
+	if r.past(m, host) {
+		m = pastVPN
+	}
 	ctx, cancel := context.WithTimeout(e.ctx, 15*time.Second)
 	defer cancel()
 	var out net.Conn
@@ -460,23 +493,6 @@ func (e *Engine) relayTCP(conn net.Conn, uid int, r *routes, m *room, dst netip.
 		return
 	}
 	defer out.Close()
-	first := make([]byte, 0, 2048)
-	if host == "" && dst.Port() == 443 {
-		// an app with a resolver of its own: the name is in the first message
-		first = first[:cap(first)]
-		n, err := conn.Read(first)
-		if err != nil {
-			return
-		}
-		first = first[:n]
-		if h, err := ptls.SniffTLS(first); err == nil {
-			host = strings.ToLower(h.Domain())
-		}
-		if host != "" && r.filter.blocked(host) {
-			e.flow(uid, host, m.ID, true)
-			return
-		}
-	}
 	if host == "" {
 		host = dst.Addr().String()
 	}
@@ -555,6 +571,8 @@ func (e *Engine) relayUDP(conn net.Conn, uid int, r *routes, m *room, dst netip.
 	var err error
 	if m.Kind == RoomDirect {
 		out, err = directLink{}.DialUDP(ctx)
+	} else if m.group.quic(dst) {
+		return
 	} else {
 		out, via, err = m.group.openUDP(ctx, dst, m.Noise)
 	}
@@ -701,7 +719,11 @@ func (e *Engine) State() string {
 			rooms[id] = linkState{State: "on"}
 		}
 	}
-	b, _ := json.Marshal(map[string]any{"rooms": rooms, "up": e.total.up.Load(), "down": e.total.down.Load(), "open": e.open.Load(), "spare": r.dns.spare()})
+	listed := false
+	for _, g := range r.groups {
+		listed = listed || g.listed.Load()
+	}
+	b, _ := json.Marshal(map[string]any{"whitelist": listed, "rooms": rooms, "up": e.total.up.Load(), "down": e.total.down.Load(), "open": e.open.Load(), "spare": r.dns.spare()})
 	return string(b)
 }
 

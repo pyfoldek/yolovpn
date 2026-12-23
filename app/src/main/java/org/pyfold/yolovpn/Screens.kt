@@ -106,6 +106,10 @@ fun Screens(ui: Ui, model: Model, pending: String?, imported: () -> Unit, outsid
                     }
                 }
                 "SERVERS" -> ServersScreen(ui, model, outside)
+                "wall" -> {
+                    LaunchedEffect(ui.settings.wall.on) { if (ui.settings.wall.on) model.watchStopped() }
+                    WallScreen(ui, model::change) { page = "settings" }
+                }
                 else -> SettingsScreens(at, ui, model::change, outside, { page = if (at == "settings") null else "settings" }, { page = it })
             }
         }

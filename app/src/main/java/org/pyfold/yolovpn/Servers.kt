@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.graphics.FilterQuality
+import kotlinx.serialization.json.jsonPrimitive
 
 @Composable
 fun ServersScreen(ui: Ui, model: Model, outside: Outside) {
@@ -98,7 +99,7 @@ fun ServerList(ui: Ui, onAdd: () -> Unit, onOpen: (String) -> Unit, onRefresh: (
                     Badge(D.drawable.ic_dns, size = 52.dp, color = if (on) c.primary else c.primaryContainer, ink = if (on) c.onPrimary else c.onPrimaryContainer)
                     Column(Modifier.weight(1f)) {
                         Text(s.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(s.kinds().joinToString(" и ") { kindName(it) }, color = c.onSurfaceVariant)
+                        Text(s.kinds().distinct().joinToString(", ") { kindName(it) }, color = c.onSurfaceVariant)
                     }
                     val ping = s.kinds().mapNotNull { pings[s.id + "/" + it] }.minOrNull()
                     if (ping != null) Text("$ping мс", color = c.primary, style = MaterialTheme.typography.titleMedium)
@@ -137,8 +138,17 @@ private fun ServerSheet(ui: Ui, s: Server, model: Model, outside: Outside, onClo
         Field(name, "Название", icon = D.drawable.ic_edit) { name = it }
         val pings = ui.tunnel.core.rooms.values.flatMap { it.pings.entries }.associate { it.key to it.value }
         Group {
-            for (k in s.kinds()) Line(kindName(k), text = if (k == "awg") "Быстрый путь" else "Похож на обычный сайт", icon = if (k == "awg") D.drawable.ic_bolt else D.drawable.ic_visibility_off) {
-                pings[s.id + "/" + k]?.let { Text("$it мс", color = c.primary, style = MaterialTheme.typography.titleMedium) }
+            for (l in s.links) {
+                val k = l["kind"]?.jsonPrimitive?.content.orEmpty()
+                val name = if (k == "bridge") "Обход: " + l["name"]?.jsonPrimitive?.content.orEmpty() else kindName(k)
+                val text = when {
+                    k == "awg" -> "Быстрый путь"
+                    k == "bridge" -> "Для сетей с белыми списками"
+                    else -> "Похож на обычный сайт"
+                }
+                Line(name, text = text, icon = if (k == "awg") D.drawable.ic_bolt else if (k == "bridge") D.drawable.ic_route else D.drawable.ic_visibility_off) {
+                    pings[s.id + "/" + k]?.let { Text("$it мс", color = c.primary, style = MaterialTheme.typography.titleMedium) }
+                }
             }
         }
         if (ui.tunnel.core.rooms.values.any { it.server == s.id && it.owner }) {

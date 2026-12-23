@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/netip"
 	"slices"
@@ -53,6 +54,7 @@ type Hub struct {
 	Xray *xcore.Instance
 
 	conf    *Config
+	bridges map[string]*xcore.Instance
 	dev     *device.Device
 	save    func() error
 	mu      sync.Mutex // of the clients
@@ -78,7 +80,10 @@ type remote struct {
 }
 
 func NewHub(c *Config, d *device.Device, save func() error) *Hub {
-	h := &Hub{conf: c, dev: d, save: save, past: map[string]int64{}, streams: map[streamKey]*remote{}, count: map[string]int{},
+	if c.Bridges == nil {
+		c.Bridges = map[string]*Bridge{}
+	}
+	h := &Hub{bridges: map[string]*xcore.Instance{}, conf: c, dev: d, save: save, past: map[string]int64{}, streams: map[streamKey]*remote{}, count: map[string]int{},
 		ports: map[portKey]*port{}, pcount: map[string]int{}}
 	if len(c.Clients) > 0 && !slices.ContainsFunc(c.Clients, func(k Client) bool { return k.Owner }) && !c.Clients[0].Guest {
 		c.Clients[0].Owner = true
@@ -158,11 +163,10 @@ func (h *Hub) serve(c net.Conn) {
 		}
 		_ = c.Close()
 	case core.HelloAdmin:
-		if !owner {
-			answer(core.StatusDenied, 0, 0)
-		} else if answer(core.StatusOK, 0, 0) {
+		if answer(core.StatusOK, 0, 0) {
 			if b, err := core.ReadBlock(r); err == nil {
-				_ = core.WriteBlock(c, h.admin(b))
+				_ = c.SetDeadline(time.Now().Add(time.Minute))
+				_ = core.WriteBlock(c, h.request(who, owner, b))
 				_, _ = r.ReadByte()
 			}
 		}
@@ -442,14 +446,44 @@ type GuestInfo struct {
 	Open  bool   `json:"open"`
 }
 
+// request answers a client. All that a guest may ask for are its own bridges.
+func (h *Hub) request(who string, owner bool, b []byte) []byte {
+	var q struct{ Op string }
+	if json.Unmarshal(b, &q) == nil && q.Op == "bridges" {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		l := []core.LinkConf{}
+		for i := range h.conf.Clients {
+			if k := &h.conf.Clients[i]; k.Address == who {
+				l = h.conf.links(k)
+			}
+		}
+		return must(map[string]any{"bridges": l})
+	}
+	if !owner {
+		return must(map[string]any{"error": "это может только владелец"})
+	}
+	return h.admin(b)
+}
+
 func (h *Hub) admin(request []byte) []byte {
 	var q struct {
 		Op, Name, ID string
 		Days         int
 		GB           float64
+		Bridge       bridgeRequest
 	}
 	out := map[string]any{}
 	err := json.Unmarshal(request, &q)
+	if err == nil && q.Op == "bridge" {
+		note, err := h.bridge(q.Bridge)
+		if err != nil {
+			out["error"] = err.Error()
+		}
+		out["note"] = note
+		b, _ := json.Marshal(out)
+		return b
+	}
 	if err == nil {
 		h.mu.Lock()
 		h.measure()
@@ -460,6 +494,9 @@ func (h *Hub) admin(request []byte) []byte {
 			if link, err = h.invite(q.Name, q.Days, int64(q.GB*(1<<30))); err == nil {
 				out["link"] = link
 			}
+		case "unbridge":
+			h.unbridge(q.Bridge.Kind)
+			err = h.save()
 		case "remove":
 			err = h.remove(q.ID)
 		default:
@@ -510,6 +547,7 @@ func (h *Hub) invite(name string, days int, limit int64) (string, error) {
 		return "", err
 	}
 	h.refresh()
+	s.Links = append(s.Links, h.conf.links(k)...)
 	return core.Bundle([]core.Server{*s})
 }
 
@@ -526,16 +564,27 @@ func (h *Hub) remove(id string) error {
 	return h.save()
 }
 
-func (h *Hub) users() proxy.UserManager {
-	if h.Xray == nil {
-		return nil
+// users are the lists of all the Xrays that let clients in, with the flow that each of them wants.
+func (h *Hub) users(k *Client) map[proxy.UserManager]string {
+	out := map[proxy.UserManager]string{}
+	add := func(i *xcore.Instance, flow string) {
+		x, err := i.Inbound.GetHandler(context.Background(), inboundTag)
+		if err != nil {
+			return
+		}
+		if u, ok := x.Proxy.(proxy.UserManager); ok {
+			out[u] = flow
+		}
 	}
-	x, err := h.Xray.Inbound.GetHandler(context.Background(), inboundTag)
-	if err != nil {
-		return nil
+	if h.Xray != nil {
+		add(h.Xray, "xtls-rprx-vision")
 	}
-	u, _ := x.Proxy.(proxy.UserManager)
-	return u
+	for kind, x := range h.bridges {
+		if b := h.conf.Bridges[kind]; b != nil && (kind != "s3" || k.Owner) {
+			add(x, b.flow())
+		}
+	}
+	return out
 }
 
 // admit lets a client in while everything runs on.
@@ -543,12 +592,14 @@ func (h *Hub) admit(k *Client) error {
 	if err := h.dev.IpcSet(k.peer()); err != nil {
 		return err
 	}
-	if u := h.users(); u != nil {
-		m, err := (&protocol.User{Email: k.Address, Account: serial.ToTypedMessage(&vless.Account{Id: k.UUID, Flow: "xtls-rprx-vision"})}).ToMemoryUser()
+	for u, flow := range h.users(k) {
+		m, err := (&protocol.User{Email: k.Address, Account: serial.ToTypedMessage(&vless.Account{Id: k.UUID, Flow: flow})}).ToMemoryUser()
 		if err != nil {
 			return err
 		}
-		return u.AddUser(context.Background(), m)
+		if err = u.AddUser(context.Background(), m); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -556,7 +607,7 @@ func (h *Hub) admit(k *Client) error {
 // expel closes everything that a client has open.
 func (h *Hub) expel(k *Client) {
 	_ = h.dev.IpcSet(fmt.Sprintf("public_key=%s\nremove=true\n", hexed(k.PublicKey)))
-	if u := h.users(); u != nil {
+	for u := range h.users(k) {
 		_ = u.RemoveUser(context.Background(), k.Address)
 	}
 	h.smu.Lock()
@@ -603,9 +654,12 @@ func (h *Hub) measure() bool {
 		}
 		b, _ := hex.DecodeString(hexed(k.PublicKey))
 		n := now[hex.EncodeToString(b)]
-		if h.Xray != nil && h.Xray.Stats != nil {
+		for _, x := range append(slices.Collect(maps.Values(h.bridges)), h.Xray) {
+			if x == nil || x.Stats == nil {
+				continue
+			}
 			for _, way := range []string{"uplink", "downlink"} {
-				if c := h.Xray.Stats.GetCounter("user>>>" + k.Address + ">>>traffic>>>" + way); c != nil {
+				if c := x.Stats.GetCounter("user>>>" + k.Address + ">>>traffic>>>" + way); c != nil {
 					n += c.Value()
 				}
 			}

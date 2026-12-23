@@ -16,6 +16,13 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.pyfold.yolovpn.tunnel.Firewall
+import org.pyfold.yolovpn.tunnel.outside
+import org.pyfold.yolovpn.tunnel.placed
 import org.pyfold.yolovpn.tunnel.ITunnel
 import org.pyfold.yolovpn.tunnel.ITunnelWatcher
 import org.pyfold.yolovpn.tunnel.Phase
@@ -30,6 +37,8 @@ class App : Application() {
     /** Only for the process of the screens: the tunnel has a process and a store of its own. */
     val hub by lazy { Hub(this) }
 }
+
+fun JsonObject.isBridge() = this["kind"]?.jsonPrimitive?.content == "bridge"
 
 val Context.hub get() = (applicationContext as App).hub
 
@@ -56,8 +65,45 @@ class Hub(private val context: Context) {
         mine.value = next
         disk.launch {
             store.save(next)
+            if (next.wall != before.wall || next.wall.on && (next.apps != before.apps || next.russian != before.russian || next.rooms != before.rooms)) raise(next)
             // the look is nothing to the tunnel
             if (next.copy(look = before.look) != before) runCatching { tunnel?.reload() }
+        }
+    }
+
+    /** Words for the user that come from here. */
+    val said = MutableStateFlow("")
+
+    init {
+        // apps come and go and get other numbers, so the rules are made anew at every start
+        disk.launch { mine.value.let { if (it.wall.on) raise(it) } }
+    }
+
+    private fun raise(s: Settings) {
+        val pm = context.packageManager
+        val uid = { p: String -> runCatching { pm.getPackageUid(p, 0) }.getOrNull() }
+        val direct = s.copy(apps = s.placed(pm.getInstalledApplications(0).map { it.packageName })).outside().mapNotNull(uid).toSet()
+        val r = Firewall.apply(s.wall, android.os.Process.myUid(), direct, uid)
+        if (r.ok || !s.wall.on) return
+        said.value = "Файрвол не включился: " + r.out.lines().last()
+        main.launch { change { it.copy(wall = it.wall.copy(on = false)) } }
+    }
+
+    private val asked = HashSet<String>()
+
+    /** A server knows the ways past the lists of allowed addresses. They have to be here before they are needed. */
+    private fun askBridges(s: TunnelState) {
+        for (l in s.core.rooms.values) {
+            if (l.state != "on" || !l.session || !asked.add(l.server)) continue
+            val t = tunnel
+            CoroutineScope(Dispatchers.IO).launch {
+                val got = runCatching { json.parseToJsonElement(t!!.bridges(l.server)).jsonObject["bridges"]!!.jsonArray.map { it.jsonObject } }.getOrNull()
+                main.launch {
+                    if (got == null) asked.remove(l.server) else change { x ->
+                        x.copy(servers = x.servers.map { v -> if (v.id == l.server) v.copy(links = v.links.filter { !it.isBridge() } + got) else v })
+                    }
+                }
+            }
         }
     }
 
@@ -68,6 +114,7 @@ class Hub(private val context: Context) {
                 val moved = s.phase != theirs.value.phase
                 theirs.value = s
                 if (moved) Widget.refresh(context, s.phase)
+                askBridges(s)
             }
         }
     }
@@ -79,6 +126,7 @@ class Hub(private val context: Context) {
             runCatching {
                 t.watch(watcher)
                 theirs.value = json.decodeFromString(TunnelState.serializer(), t.state())
+                askBridges(theirs.value)
                 Widget.refresh(context, theirs.value.phase)
             }
         }

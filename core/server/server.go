@@ -21,19 +21,19 @@ import (
 	awgtun "github.com/amnezia-vpn/amneziawg-go/v3/tun"
 	"github.com/google/uuid"
 	xcore "github.com/xtls/xray-core/core"
-	"github.com/xtls/xray-core/infra/conf"
 	"yolovpn/core"
 )
 
 type Config struct {
-	Name    string            `json:"name"`
-	Host    string            `json:"host"`
-	Subnet  string            `json:"subnet"` // the first address is the server
-	AWGPort int               `json:"awgPort"`
-	AWGKey  string            `json:"awgKey"`
-	Params  map[string]string `json:"params"`
-	Reality *Reality          `json:"reality,omitempty"`
-	Clients []Client          `json:"clients"`
+	Name    string             `json:"name"`
+	Host    string             `json:"host"`
+	Subnet  string             `json:"subnet"` // the first address is the server
+	AWGPort int                `json:"awgPort"`
+	AWGKey  string             `json:"awgKey"`
+	Params  map[string]string  `json:"params"`
+	Reality *Reality           `json:"reality,omitempty"`
+	Clients []Client           `json:"clients"`
+	Bridges map[string]*Bridge `json:"bridges,omitempty"`
 }
 
 type Reality struct {
@@ -211,11 +211,6 @@ func (c *Config) Xray(closed []string) (*xcore.Instance, error) {
 			users = append(users, map[string]any{"id": k.UUID, "flow": "xtls-rprx-vision", "email": k.Address})
 		}
 	}
-	freedom := map[string]any{"domainStrategy": "UseIPv4"}
-	if len(closed) > 0 {
-		freedom["firewall"] = []any{map[string]any{"action": "allow", "ip": []string{core.SessionAt.Addr().String()}, "port": int(core.SessionAt.Port())},
-			map[string]any{"action": "block", "ip": closed}, map[string]any{"action": "allow"}}
-	}
 	j, _ := json.Marshal(map[string]any{
 		"log":    map[string]any{"loglevel": "none", "access": "none"},
 		"stats":  map[string]any{},
@@ -224,19 +219,17 @@ func (c *Config) Xray(closed []string) (*xcore.Instance, error) {
 			"settings": map[string]any{"clients": users, "decryption": "none"},
 			"streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{
 				"target": r.Target, "serverNames": []string{r.ServerName}, "privateKey": r.Key, "shortIds": []string{r.ShortID}}}}},
-		"outbounds": []any{map[string]any{"protocol": "freedom", "settings": freedom}},
+		"outbounds": []any{map[string]any{"protocol": "freedom", "settings": freedom(closed)}},
 	})
-	var x conf.Config
-	if err := json.Unmarshal(j, &x); err != nil {
-		return nil, err
+	return startXray(j)
+}
+
+// freedom goes out to the world, and to nothing that is closed but the sessions.
+func freedom(closed []string) map[string]any {
+	f := map[string]any{"domainStrategy": "UseIPv4"}
+	if len(closed) > 0 {
+		f["firewall"] = []any{map[string]any{"action": "allow", "ip": []string{core.SessionAt.Addr().String()}, "port": int(core.SessionAt.Port())},
+			map[string]any{"action": "block", "ip": closed}, map[string]any{"action": "allow"}}
 	}
-	pb, err := x.Build()
-	if err != nil {
-		return nil, err
-	}
-	inst, err := xcore.New(pb)
-	if err != nil {
-		return nil, err
-	}
-	return inst, inst.Start()
+	return f
 }

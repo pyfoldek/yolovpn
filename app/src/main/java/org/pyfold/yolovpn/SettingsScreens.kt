@@ -44,7 +44,8 @@ fun SettingsScreen(ui: Ui, back: () -> Unit, open: (String) -> Unit) {
             Group {
                 Line("Вид", text = "Цвет, форма, плотность, значок", icon = D.drawable.ic_palette, onClick = { open("look") })
                 Line("Приватность", text = "DNS, трекеры, блокировка", icon = D.drawable.ic_key, onClick = { open("privacy") })
-                Line("Сеть и сценарии", text = "Маскировка, две сети, доверенные Wi-Fi", icon = D.drawable.ic_route, onClick = { open("network") })
+                Line("Сеть и сценарии", text = "Обход, российские сайты, две сети", icon = D.drawable.ic_route, onClick = { open("network") })
+                Line("Файрвол", text = if (ui.settings.wall.on) "Включён" else "Кому какая сеть закрыта, нужен root", icon = D.drawable.ic_shield, onClick = { open("wall") })
             }
         }
         item { Group { Line("О приложении", text = "Версия ${BuildConfigVersion.name}", icon = D.drawable.ic_info, onClick = { open("about") }) } }
@@ -52,7 +53,7 @@ fun SettingsScreen(ui: Ui, back: () -> Unit, open: (String) -> Unit) {
 }
 
 object BuildConfigVersion {
-    const val name = "0.3.0"
+    const val name = "0.4.0"
 }
 
 @Composable
@@ -223,9 +224,18 @@ fun NetworkScreen(ui: Ui, change: ((Settings) -> Settings) -> Unit, back: () -> 
     Page("Сеть и сценарии", back) {
         item {
             Group(title = "Какой путь пробовать первым") {
-                Pick("Сам решай", s.prefer == "auto", "Помнит, что работает в каждой сети, и меняет маскировку на ходу", D.drawable.ic_tune) { change { it.copy(prefer = "auto") } }
+                val bypass = s.prefer == "bridge"
+                Pick("Обход через Gcore", bypass && s.bypass == "cdn", "Для белых списков. На всех 1 ТБ в месяц", D.drawable.ic_route) { change { it.copy(prefer = "bridge", bypass = "cdn") } }
+                Pick("Обход SNI", bypass && s.bypass == "sni", "Притворяется сайтом из белого списка. Быстрее, но помогает не везде", D.drawable.ic_public) { change { it.copy(prefer = "bridge", bypass = "sni") } }
+                Pick("Сам решай", s.prefer == "auto", "Самый быстрый путь, а обход только когда остальное не работает", D.drawable.ic_tune) { change { it.copy(prefer = "auto") } }
                 Pick("Незаметный", s.prefer == "stealth", "Reality, для сетей с жёсткими блокировками", D.drawable.ic_visibility_off) { change { it.copy(prefer = "stealth") } }
                 Pick("Под звонок", s.prefer == "call", "Пакеты начинаются как у видеозвонка. Только со своим сервером, помогает не везде", D.drawable.ic_signal_cellular_alt) { change { it.copy(prefer = "call") } }
+            }
+        }
+        item {
+            Group {
+                Toggle("Российское без VPN", s.russian, "Госуслуги, банки, российские сайты и приложения видят твой настоящий адрес. Приложение можно вернуть в VPN в «Комнатах»", D.drawable.ic_home) { v -> change { it.copy(russian = v) } }
+                Toggle("Раздавать VPN", s.share, ui.tunnel.shared.ifEmpty { "Устройства точки доступа тоже пойдут через VPN. Нужен root" }, D.drawable.ic_wifi) { v -> change { it.copy(share = v) } }
             }
         }
         item {

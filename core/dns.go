@@ -208,15 +208,19 @@ func (r *resolver) spare() bool {
 
 // ask goes to the DNS, and to the spare one through the same tunnel if there is no answer.
 func (r *resolver) ask(ctx context.Context, g *group, query []byte) ([]byte, error) {
+	first, second := 2500*time.Millisecond, 6*time.Second
+	if g != nil && g.slow() {
+		first, second = 9*time.Second, 9*time.Second
+	}
 	if r.backup == nil {
-		return r.askAt(ctx, place{g, false}, query, 8*time.Second)
+		return r.askAt(ctx, place{g, false}, query, max(second, 8*time.Second))
 	}
 	if !r.spare() {
-		if b, err := r.askAt(ctx, place{g, false}, query, 2500*time.Millisecond); err == nil {
+		if b, err := r.askAt(ctx, place{g, false}, query, first); err == nil {
 			return b, nil
 		}
 	}
-	b, err := r.askAt(ctx, place{g, true}, query, 6*time.Second)
+	b, err := r.askAt(ctx, place{g, true}, query, second)
 	if err == nil {
 		// the tunnel works, so it is the DNS that does not. In a minute it gets another chance
 		r.mu.Lock()
@@ -233,13 +237,17 @@ func (r *resolver) askAt(ctx context.Context, at place, query []byte, limit time
 	defer cancel()
 	g := at.g
 	var last error
+	one := 4 * time.Second
+	if g != nil && g.slow() {
+		one = limit
+	}
 	for try := 0; try < 3 && ctx.Err() == nil; try++ {
 		c, fresh, err := r.conn(ctx, at)
 		if err != nil {
 			return nil, err
 		}
 		var b []byte
-		last = withTimeout(ctx, 4*time.Second, c, func() (err error) { b, err = dnsExchange(c, query); return })
+		last = withTimeout(ctx, one, c, func() (err error) { b, err = dnsExchange(c, query); return })
 		if last == nil && len(b) > 2 && b[0] == query[0] && b[1] == query[1] {
 			if c.via != nil {
 				c.via.up.Add(int64(len(query)))

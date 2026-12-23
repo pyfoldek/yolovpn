@@ -31,7 +31,10 @@ import org.pyfold.yolo.core.mobile.Installer
 import org.pyfold.yolo.core.mobile.Mobile
 import org.pyfold.yolovpn.tunnel.Checkup
 import org.pyfold.yolovpn.tunnel.CoreState
+import org.pyfold.yolovpn.tunnel.Firewall
 import org.pyfold.yolovpn.tunnel.Flow
+import org.pyfold.yolovpn.tunnel.Russian
+import org.pyfold.yolovpn.tunnel.placed
 import org.pyfold.yolovpn.tunnel.Room
 import org.pyfold.yolovpn.tunnel.Server
 import org.pyfold.yolovpn.tunnel.Settings
@@ -83,6 +86,8 @@ data class Ui(
     val busy: Boolean = false,
     val ssh: SshForm? = null,
     val guests: Guests? = null,
+    /** packets that the firewall has stopped, by uid */
+    val stopped: Map<String, Long> = emptyMap(),
 )
 
 @Serializable
@@ -94,12 +99,25 @@ class Model(app: Application) : AndroidViewModel(app) {
     private data class Own(
         val speed: Speed = Speed(), val apps: List<AppInfo> = emptyList(), val flows: List<Flow> = emptyList(), val checkup: Checkup? = null,
         val checking: Boolean = false, val message: String = "", val busy: Boolean = false, val ssh: SshForm? = null,
-        val guests: Guests? = null,
+        val guests: Guests? = null, val stopped: Map<String, Long> = emptyMap(),
     )
 
     private val own = MutableStateFlow(Own())
 
-    private fun join(s: Settings, t: TunnelState, o: Own) = Ui(s, t, o.speed, o.apps, o.flows, o.checkup, o.checking, o.message, o.busy, o.ssh, o.guests)
+    private var placedFor: Pair<Settings, List<AppInfo>>? = null
+    private var placed = Settings()
+
+    /** The screens see every app where it really is, also those that are outside of the VPN by themselves. */
+    @Synchronized
+    private fun seen(s: Settings, apps: List<AppInfo>): Settings {
+        if (placedFor?.first !== s || placedFor?.second !== apps) {
+            placedFor = s to apps
+            placed = s.copy(apps = s.placed(apps.map { it.name }))
+        }
+        return placed
+    }
+
+    private fun join(s: Settings, t: TunnelState, o: Own) = Ui(seen(s, o.apps), t, o.speed, o.apps, o.flows, o.checkup, o.checking, o.message, o.busy, o.ssh, o.guests, o.stopped)
     val ui: StateFlow<Ui> = combine(hub.settings, hub.state, own, ::join)
         .stateIn(viewModelScope, SharingStarted.Eagerly, join(hub.settings.value, hub.state.value, own.value))
 
@@ -108,6 +126,7 @@ class Model(app: Application) : AndroidViewModel(app) {
             val apps = loadApps()
             own.update { it.copy(apps = apps) }
         }
+        viewModelScope.launch { hub.said.collect { if (it.isNotEmpty()) { say(it); hub.said.value = "" } } }
     }
 
     private fun loadApps(): List<AppInfo> {
@@ -150,6 +169,14 @@ class Model(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    suspend fun watchStopped() {
+        while (true) {
+            val m = withContext(Dispatchers.IO) { Firewall.stopped() }
+            own.update { it.copy(stopped = m) }
+            delay(4000)
+        }
+    }
+
     fun clearFlows() {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { hub.tunnel?.clearFlows() }
@@ -164,7 +191,8 @@ class Model(app: Application) : AndroidViewModel(app) {
     fun say(text: String) = own.update { it.copy(message = text) }
 
     fun move(app: String, room: String?) = change { s ->
-        s.copy(apps = if (room == null || room == s.home) s.apps - app else s.apps + (app to room))
+        // a Russian app is outside by itself, so that it stays in the VPN has to be written down
+        s.copy(apps = if (room == null || room == s.home) (if (s.russian && Russian.app(app)) s.apps + (app to s.home) else s.apps - app) else s.apps + (app to room))
     }
 
     fun check() {
@@ -206,7 +234,7 @@ class Model(app: Application) : AndroidViewModel(app) {
     private fun accept(list: List<Server>) {
         change { s ->
             // what comes again takes the place of what was there, its name stays
-            val fresh = list.map { n -> s.servers.firstOrNull { it.id == n.id }?.let { n.copy(name = it.name) } ?: n }.distinctBy { it.id }
+            val fresh = list.map { n -> s.servers.firstOrNull { it.id == n.id }?.let { o -> n.copy(name = o.name, links = n.links + if (n.has("bridge")) emptyList() else o.links.filter { it.isBridge() }) } ?: n }.distinctBy { it.id }
             val all = s.servers.filter { o -> fresh.none { it.id == o.id } } + fresh
             s.copy(servers = all, rooms = s.rooms.map { r -> chain(r, all) })
         }
