@@ -1,0 +1,2 @@
+-keep class go.** { *; }
+-keep class org.pyfold.yolo.core.** { *; }

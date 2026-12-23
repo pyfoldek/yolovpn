@@ -1,0 +1,109 @@
+//go:build linux
+
+// Package mobile is the core as Android sees it.
+package mobile
+
+import (
+	"encoding/json"
+	"net/netip"
+	"runtime/debug"
+
+	"yolovpn/core"
+)
+
+// Platform is implemented by the service.
+type Platform interface {
+	OwnerUID(proto int32, src string, srcPort int32, dst string, dstPort int32) int32
+	Changed()
+}
+
+type platform struct{ p Platform }
+
+func (p platform) OwnerUID(proto int, src, dst netip.AddrPort) int {
+	return int(p.p.OwnerUID(int32(proto), src.Addr().String(), int32(src.Port()), dst.Addr().String(), int32(dst.Port())))
+}
+func (p platform) Changed() { p.p.Changed() }
+
+type Engine struct{ e *core.Engine }
+
+// Start takes the descriptor over, also when it fails.
+func Start(fd int32, config string, p Platform) (*Engine, error) {
+	debug.SetGCPercent(50)
+	t, err := core.NewTun(int(fd))
+	if err != nil {
+		return nil, err
+	}
+	c, err := core.ParseConfig(config)
+	if err != nil {
+		t.Close()
+		return nil, err
+	}
+	e, err := core.New(t, c, platform{p})
+	if err != nil {
+		return nil, err
+	}
+	return &Engine{e}, nil
+}
+
+func (e *Engine) Attach(fd int32) error {
+	t, err := core.NewTun(int(fd))
+	if err != nil {
+		return err
+	}
+	return e.e.Attach(t)
+}
+
+func (e *Engine) Update(config string) error {
+	c, err := core.ParseConfig(config)
+	if err == nil {
+		e.e.Update(c)
+	}
+	return err
+}
+func (e *Engine) Stop()           { e.e.Stop() }
+func (e *Engine) NetworkChanged() { e.e.NetworkChanged() }
+func (e *Engine) State() string   { return e.e.State() }
+func (e *Engine) Flows() string   { return e.e.Flows() }
+func (e *Engine) ClearFlows()     { e.e.ClearFlows() }
+func (e *Engine) Check() string   { return e.e.Check() }
+
+func list(s []core.Server, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(s)
+	return string(b), err
+}
+
+func ImportServers(text string) (string, error) { return list(core.Import(text)) }
+func Subscribe(url string) (string, error)      { return list(core.Subscribe(url)) }
+
+func Bundle(servers string) (string, error) {
+	var s []core.Server
+	if err := json.Unmarshal([]byte(servers), &s); err != nil {
+		return "", err
+	}
+	return core.Bundle(s)
+}
+
+func Fingerprint(ssh string) (string, error) {
+	s := new(core.SSH)
+	if err := json.Unmarshal([]byte(ssh), s); err != nil {
+		return "", err
+	}
+	return core.Fingerprint(s)
+}
+
+// Installer gives the parts of the server and hears how far it is.
+type Installer interface {
+	Program(arch string) []byte
+	Step(text string)
+}
+
+func Provision(ssh string, i Installer) (string, error) {
+	s := new(core.SSH)
+	if err := json.Unmarshal([]byte(ssh), s); err != nil {
+		return "", err
+	}
+	return list(core.Provision(s, i.Program, i.Step))
+}

@@ -1,0 +1,134 @@
+package org.pyfold.yolovpn.tunnel
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+/** All that the user has set. Kept encrypted, see [Store]. */
+@Serializable
+data class Settings(
+    val servers: List<Server> = emptyList(),
+    val rooms: List<Room> = Room.standard,
+    /** package -> room id */
+    val apps: Map<String, String> = emptyMap(),
+    val home: String = Room.FAST,
+    val dns: Dns = Dns.all.first(),
+    val block: List<String> = emptyList(),
+    val allow: List<String> = emptyList(),
+    val trackers: Boolean = true,
+    val prefer: String = "auto",
+    val pauseOnMobile: Boolean = false,
+    val trusted: List<Trusted> = emptyList(),
+    val subscriptions: List<String> = emptyList(),
+    val hideNotification: Boolean = false,
+    val secureScreen: Boolean = false,
+    val look: Look = Look(),
+)
+
+@Serializable
+data class Server(val id: String, val name: String, val links: List<JsonObject> = emptyList(), val source: String = "") {
+    fun kinds() = links.mapNotNull { it["kind"]?.jsonPrimitive?.content }
+    fun has(kind: String) = kind in kinds()
+}
+
+@Serializable
+data class Room(
+    val id: String,
+    val kind: String,
+    val name: String,
+    val icon: String,
+    val servers: List<String> = emptyList(),
+    val entry: String = "",
+    val exit: String = "",
+) {
+    companion object {
+        const val DIRECT = "direct"
+        const val VPN = "vpn"
+        const val CHAIN = "chain"
+        const val BLOCK = "block"
+        const val FAST = "fast"
+        val standard = listOf(
+            Room(FAST, VPN, "Быстрая", "bolt"),
+            Room("quiet", CHAIN, "Тихая", "shield"),
+            Room("direct", DIRECT, "Прямая", "public"),
+            Room("deaf", BLOCK, "Глухая", "block"),
+        )
+    }
+}
+
+@Serializable
+data class Dns(val title: String, val address: String, val name: String) {
+    companion object {
+        val all = listOf(
+            Dns("Quad9", "9.9.9.9", "dns.quad9.net"),
+            Dns("Cloudflare", "1.1.1.1", "one.one.one.one"),
+            Dns("AdGuard", "94.140.14.14", "dns.adguard-dns.com"),
+            Dns("Mullvad", "194.242.2.2", "dns.mullvad.net"),
+        )
+    }
+}
+
+/** A Wi-Fi known by its router, so that the app needs no access to the location. */
+@Serializable
+data class Trusted(val name: String, val print: String)
+
+@Serializable
+data class Look(
+    val seed: Int = 0xFF6750A4.toInt(),
+    val wallpaper: Boolean = false,
+    /** system, dark, light */
+    val theme: String = "system",
+    val amoled: Boolean = false,
+    val corners: Float = 1f,
+    val density: Float = 1f,
+    /** the figure of the button on the main screen */
+    val figure: String = "flower",
+    val tiles: List<String> = listOf("speed", "rooms", "check"),
+)
+
+/** What the service tells the screens. */
+@Serializable
+data class TunnelState(
+    val phase: Phase = Phase.OFF,
+    val error: String = "",
+    val since: Long = 0,
+    val network: String = "",
+    val networkPrint: String = "",
+    val lockdown: Boolean = false,
+    val alwaysOn: Boolean = false,
+    val core: CoreState = CoreState(),
+)
+
+@Serializable
+enum class Phase { OFF, SEARCH, ON, PAUSED, FAIL }
+
+@Serializable
+data class CoreState(val rooms: Map<String, LinkState> = emptyMap(), val up: Long = 0, val down: Long = 0, val open: Long = 0)
+
+@Serializable
+data class LinkState(
+    val server: String = "",
+    val kind: String = "",
+    val ping: Int = 0,
+    val state: String = "",
+    val error: String = "",
+    val pings: Map<String, Int> = emptyMap(),
+)
+
+@Serializable
+data class Flow(
+    val uid: Int,
+    val host: String,
+    val room: String,
+    val up: Long,
+    val down: Long,
+    val count: Int,
+    val blocked: Boolean,
+    val last: Long,
+)
+
+@Serializable
+data class Trace(val ip: String = "", val country: String = "", val error: String = "")
+
+@Serializable
+data class Checkup(val inside: Trace = Trace(), val outside: Trace = Trace(), val dns: Boolean = false, val encrypted: Boolean = false)

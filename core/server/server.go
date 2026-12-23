@@ -1,0 +1,218 @@
+// Package server is the other end of YoloVPN: AmneziaWG and VLESS Reality in one small program without logs.
+package server
+
+import (
+	"crypto/ecdh"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/big"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+
+	"github.com/amnezia-vpn/amneziawg-go/v3/conn"
+	"github.com/amnezia-vpn/amneziawg-go/v3/device"
+	awgtun "github.com/amnezia-vpn/amneziawg-go/v3/tun"
+	"github.com/google/uuid"
+	xcore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/infra/conf"
+	"yolovpn/core"
+)
+
+type Config struct {
+	Name    string            `json:"name"`
+	Host    string            `json:"host"`
+	Subnet  string            `json:"subnet"` // the first address is the server
+	AWGPort int               `json:"awgPort"`
+	AWGKey  string            `json:"awgKey"`
+	Params  map[string]string `json:"params"`
+	Reality *Reality          `json:"reality,omitempty"`
+	Clients []Client          `json:"clients"`
+}
+
+type Reality struct {
+	Listen     string `json:"listen"`
+	Port       int    `json:"port"`
+	Target     string `json:"target"` // who answers those that are not clients
+	ServerName string `json:"serverName"`
+	Key        string `json:"key"`
+	ShortID    string `json:"shortId"`
+}
+
+type Client struct {
+	Name      string `json:"name"`
+	PublicKey string `json:"publicKey"`
+	Preshared string `json:"preshared"`
+	Address   string `json:"address"`
+	UUID      string `json:"uuid"`
+}
+
+func number(from, to int) int {
+	n, err := rand.Int(rand.Reader, big.NewInt(int64(to-from+1)))
+	if err != nil {
+		panic(err)
+	}
+	return from + int(n.Int64())
+}
+
+func random(n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return b
+}
+
+func keyPair() (*ecdh.PrivateKey, error) { return ecdh.X25519().GenerateKey(rand.Reader) }
+
+// NewConfig makes the keys and a look of the packets that no other server has.
+func NewConfig(name, host string, awgPort int) (*Config, error) {
+	key, err := keyPair()
+	if err != nil {
+		return nil, err
+	}
+	// four headers in ranges that do not meet
+	p := map[string]string{"jc": strconv.Itoa(number(4, 8)), "jmin": "40", "jmax": strconv.Itoa(number(120, 480)),
+		"header_protection_key": hex.EncodeToString(random(32))}
+	pad := strconv.Itoa(number(16, 28))
+	for i := range 4 {
+		p["s"+strconv.Itoa(i+1)] = pad
+		from := 100 + i*500_000_000 + number(0, 200_000_000)
+		p["h"+strconv.Itoa(i+1)] = fmt.Sprintf("%d-%d", from, from+number(1_000_000, 200_000_000))
+	}
+	return &Config{Name: name, Host: host, Subnet: "10.77.0.1/24", AWGPort: awgPort, AWGKey: base64.StdEncoding.EncodeToString(key.Bytes()), Params: p}, nil
+}
+
+func (c *Config) AddReality(listen string, port int, target, name string) error {
+	key, err := keyPair()
+	if err != nil {
+		return err
+	}
+	c.Reality = &Reality{Listen: listen, Port: port, Target: target, ServerName: name,
+		Key: base64.RawURLEncoding.EncodeToString(key.Bytes()), ShortID: hex.EncodeToString(random(8))}
+	return nil
+}
+
+// AddClient returns what the client has to know. Its private key is not kept here.
+func (c *Config) AddClient(name string) (*core.Server, error) {
+	prefix, err := netip.ParsePrefix(c.Subnet)
+	if err != nil {
+		return nil, err
+	}
+	used := map[string]bool{prefix.Addr().String(): true}
+	for _, k := range c.Clients {
+		used[k.Address] = true
+	}
+	ip := prefix.Masked().Addr().Next()
+	for used[ip.String()] {
+		ip = ip.Next()
+	}
+	if !prefix.Contains(ip.Next()) {
+		return nil, errors.New("адреса кончились")
+	}
+	key, err := keyPair()
+	if err != nil {
+		return nil, err
+	}
+	own, err := privateKey(c.AWGKey, base64.StdEncoding)
+	if err != nil {
+		return nil, err
+	}
+	k := Client{Name: name, PublicKey: base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()),
+		Preshared: base64.StdEncoding.EncodeToString(random(32)), Address: ip.String(), UUID: uuid.NewString()}
+	c.Clients = append(c.Clients, k)
+	public := base64.StdEncoding.EncodeToString(own.PublicKey().Bytes())
+	s := &core.Server{ID: hex.EncodeToString(random(6)), Name: c.Name, Links: []core.LinkConf{{Kind: "awg", Name: "AmneziaWG", AWG: &core.AWGConf{
+		PrivateKey: base64.StdEncoding.EncodeToString(key.Bytes()), Addresses: []string{k.Address + "/32"}, PublicKey: public,
+		Preshared: k.Preshared, Endpoint: net.JoinHostPort(c.Host, strconv.Itoa(c.AWGPort)), Params: c.Params}}}}
+	if r := c.Reality; r != nil {
+		rk, err := privateKey(r.Key, base64.RawURLEncoding)
+		if err != nil {
+			return nil, err
+		}
+		out, _ := json.Marshal(map[string]any{"protocol": "vless",
+			"settings": map[string]any{"address": c.Host, "port": r.Port, "id": k.UUID, "encryption": "none", "flow": "xtls-rprx-vision-udp443"},
+			"streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{
+				"serverName": r.ServerName, "fingerprint": "chrome", "shortId": r.ShortID,
+				"publicKey": base64.RawURLEncoding.EncodeToString(rk.PublicKey().Bytes())}}})
+		s.Links = append(s.Links, core.LinkConf{Kind: "xray", Name: "VLESS Reality", Xray: out})
+	}
+	return s, nil
+}
+
+func privateKey(s string, e *base64.Encoding) (*ecdh.PrivateKey, error) {
+	b, err := e.DecodeString(s)
+	if err != nil {
+		return nil, err
+	}
+	return ecdh.X25519().NewPrivateKey(b)
+}
+
+func hexed(s string) string {
+	b, _ := base64.StdEncoding.DecodeString(s)
+	return hex.EncodeToString(b)
+}
+
+// Device runs the AmneziaWG side on a tun.
+func (c *Config) Device(t awgtun.Device) (*device.Device, error) {
+	d := device.NewDevice(t, conn.NewDefaultBind(), device.NewLogger(device.LogLevelSilent, ""))
+	var b strings.Builder
+	fmt.Fprintf(&b, "private_key=%s\nlisten_port=%d\n", hexed(c.AWGKey), c.AWGPort)
+	for k, v := range c.Params {
+		fmt.Fprintf(&b, "%s=%s\n", k, v)
+	}
+	b.WriteString("replace_peers=true\n")
+	for _, k := range c.Clients {
+		fmt.Fprintf(&b, "public_key=%s\npreshared_key=%s\nallowed_ip=%s/32\n", hexed(k.PublicKey), hexed(k.Preshared), k.Address)
+	}
+	err := d.IpcSet(b.String())
+	if err == nil {
+		err = d.Up()
+	}
+	if err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+// Private networks of the server are not for the clients.
+var Private = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+	"224.0.0.0/3", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8"}
+
+// Xray runs the Reality side.
+func (c *Config) Xray(closed []string) (*xcore.Instance, error) {
+	r := c.Reality
+	var users []any
+	for _, k := range c.Clients {
+		users = append(users, map[string]any{"id": k.UUID, "flow": "xtls-rprx-vision"})
+	}
+	freedom := map[string]any{"domainStrategy": "UseIPv4"}
+	if len(closed) > 0 {
+		freedom["firewall"] = []any{map[string]any{"action": "block", "ip": closed}, map[string]any{"action": "allow"}}
+	}
+	j, _ := json.Marshal(map[string]any{
+		"log": map[string]any{"loglevel": "none", "access": "none"},
+		"inbounds": []any{map[string]any{"listen": r.Listen, "port": r.Port, "protocol": "vless",
+			"settings": map[string]any{"clients": users, "decryption": "none"},
+			"streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{
+				"target": r.Target, "serverNames": []string{r.ServerName}, "privateKey": r.Key, "shortIds": []string{r.ShortID}}}}},
+		"outbounds": []any{map[string]any{"protocol": "freedom", "settings": freedom}},
+	})
+	var x conf.Config
+	if err := json.Unmarshal(j, &x); err != nil {
+		return nil, err
+	}
+	pb, err := x.Build()
+	if err != nil {
+		return nil, err
+	}
+	inst, err := xcore.New(pb)
+	if err != nil {
+		return nil, err
+	}
+	return inst, inst.Start()
+}

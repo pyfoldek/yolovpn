@@ -1,0 +1,38 @@
+[versions]
+agp = '9.5.0'
+kotlin = '2.4.21'
+compose-bom = '2026.09.00'
+activity = '1.13.0'
+core = '1.19.1'
+lifecycle = '2.11.0'
+coroutines = '1.11.0'
+serialization = '1.13.0'
+shapes = '1.0.1'
+zxing = '3.5.4'
+scanner = '4.3.0'
+junit = '4.13.2'
+robolectric = '4.18.1'
+
+[libraries]
+compose-bom = { module = 'androidx.compose:compose-bom', version.ref = 'compose-bom' }
+compose-foundation = { module = 'androidx.compose.foundation:foundation' }
+compose-material3 = { module = 'androidx.compose.material3:material3' }
+compose-test = { module = 'androidx.compose.ui:ui-test-junit4' }
+compose-test-manifest = { module = 'androidx.compose.ui:ui-test-manifest' }
+shapes = { module = 'androidx.graphics:graphics-shapes', version.ref = 'shapes' }
+activity = { module = 'androidx.activity:activity-compose', version.ref = 'activity' }
+core = { module = 'androidx.core:core-ktx', version.ref = 'core' }
+lifecycle = { module = 'androidx.lifecycle:lifecycle-runtime-compose', version.ref = 'lifecycle' }
+lifecycle-viewmodel = { module = 'androidx.lifecycle:lifecycle-viewmodel-compose', version.ref = 'lifecycle' }
+coroutines = { module = 'org.jetbrains.kotlinx:kotlinx-coroutines-android', version.ref = 'coroutines' }
+serialization = { module = 'org.jetbrains.kotlinx:kotlinx-serialization-json', version.ref = 'serialization' }
+zxing = { module = 'com.google.zxing:core', version.ref = 'zxing' }
+scanner = { module = 'com.journeyapps:zxing-android-embedded', version.ref = 'scanner' }
+junit = { module = 'junit:junit', version.ref = 'junit' }
+robolectric = { module = 'org.robolectric:robolectric', version.ref = 'robolectric' }
+
+[plugins]
+android-application = { id = 'com.android.application', version.ref = 'agp' }
+android-library = { id = 'com.android.library', version.ref = 'agp' }
+kotlin-compose = { id = 'org.jetbrains.kotlin.plugin.compose', version.ref = 'kotlin' }
+kotlin-serialization = { id = 'org.jetbrains.kotlin.plugin.serialization', version.ref = 'kotlin' }

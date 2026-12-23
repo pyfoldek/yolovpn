@@ -1,0 +1,98 @@
+name: Build APK
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            tunnel/libs
+            tunnel/src/main/jniLibs
+            app/src/main/assets/server
+          key: core-${{ hashFiles('core/**', 'tools/core.sh') }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: core/go.mod
+          cache-dependency-path: core/go.sum
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          (cd core && go test -timeout 100s ./...) & t=$!
+          tools/core.sh
+          wait $t
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core
+          path: |
+            tunnel/libs
+            tunnel/src/main/jniLibs
+            app/src/main/assets/server
+          retention-days: 3
+          if-no-files-found: error
+
+  check:
+    needs: core
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: core }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+      - run: ./gradlew testDebugUnitTest --continue --console=plain
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: app/build/screens
+          if-no-files-found: ignore
+
+  apk:
+    needs: core
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: core }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Unpack the signing key
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          test -n "$KEYSTORE"
+          echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/yolovpn.jks"
+      - name: Build
+        env:
+          YOLOVPN_KEYSTORE: ${{ runner.temp }}/yolovpn.jks
+          YOLOVPN_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: ./gradlew :app:assembleRelease --console=plain
+      - name: Look into the APK
+        run: |
+          cp app/build/outputs/apk/release/*.apk YoloVPN.apk
+          TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$TOOLS/apksigner" verify --print-certs YoloVPN.apk
+          "$TOOLS/aapt2" dump permissions YoloVPN.apk
+          unzip -l YoloVPN.apk | grep -E 'libgojni|assets/server'
+          ls -l YoloVPN.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YoloVPN
+          path: YoloVPN.apk
+          if-no-files-found: error

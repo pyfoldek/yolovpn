@@ -1,0 +1,10 @@
+.gradle/
+build/
+.DS_Store
+local.properties
+*.jks
+*.yolo
+tunnel/libs/
+tunnel/src/main/jniLibs/
+app/src/main/assets/server/
+screens/
