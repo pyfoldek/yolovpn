@@ -17,7 +17,7 @@ type Config struct {
 	Trackers bool              `json:"trackers"`
 	// Traps answers for blocked names instead of denying that they exist.
 	Traps bool `json:"traps,omitempty"`
-	// Prefer is WaySmart, WayFast or the only way to use: awg, wg, hy2, xray, ss, call, cdn, sni or s3.
+	// Prefer is WayCDN, WayFast or the only way to use: awg, wg, hy2, xray, ss, call, sni or s3.
 	Prefer string `json:"prefer"`
 	// Local sends Russian sites past the VPN, from the rooms that lead through a server.
 	Local bool `json:"local,omitempty"`

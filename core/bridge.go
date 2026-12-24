@@ -20,9 +20,8 @@ import (
 // It is slower than the others or costs money, so it is taken last and left as soon as another way works.
 
 const (
-	bridgeHead  = 3 * time.Second // what the other ways get before it is tried
-	bridgeAgain = 3 * time.Minute // how often the others are tried while it is in use
-	bridgeSoon  = 30 * time.Second
+	bridgeHead  = 3 * time.Second  // what the other ways get before it is tried
+	bridgeAgain = 3 * time.Minute  // how often the others are tried while it is in use
 	bridgePing  = 14 * time.Second // Gcore gives up a silent way after about 30
 )
 

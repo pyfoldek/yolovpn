@@ -3,22 +3,18 @@ package core
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/binary"
 	"errors"
 	"io"
 	"net"
 	"net/netip"
 	"slices"
 	"time"
-
-	"github.com/miekg/dns"
 )
 
 // The ways to a server by the names that the user picks them by. A link kind may hold more than one of them.
 const (
-	WaySmart = "smart" // the default: the fast ways, and a bypass only in the networks that need it
-	WayFast  = "fast"  // never a bypass
+	WayCDN  = "cdn"  // the default: the CDN first, and the others when it does not answer
+	WayFast = "fast" // never a bypass
 )
 
 func (l *LinkConf) way() string {
@@ -37,11 +33,9 @@ func (l *LinkConf) way() string {
 
 func (c candidate) way() string { return c.server.Links[c.link].way() }
 
-func smart(prefer string) bool { return prefer == "" || prefer == "auto" || prefer == WaySmart }
-
-// allowed leaves the ways that the user agrees to.
+// allowed leaves the ways that the user agrees to. The CDN has a limit for everybody together, so it alone may be replaced.
 func allowed(cs []candidate, prefer string) []candidate {
-	if smart(prefer) {
+	if prefer == "" || prefer == WayCDN {
 		return cs
 	}
 	return slices.DeleteFunc(slices.Clone(cs), func(c candidate) bool {
@@ -68,156 +62,6 @@ func fillKeys(s *Server) {
 			l.AWG = &a
 		}
 	}
-}
-
-// Some networks let a connection to a foreign address through and freeze it after some 16 KB. The short question of
-// the probe gets its answer there, and then no page loads. So a way over TCP is also given something heavier once.
-const (
-	heavyBytes = 48 << 10
-	badFor     = time.Hour
-	goodFor    = 24 * time.Hour
-)
-
-var errFrozen = errors.New("соединение замирает")
-
-func (c candidate) heavy() bool {
-	w := c.way()
-	return w == "xray" || w == "ss" || w == "sni"
-}
-
-// heavy asks the DNS the same thing until enough has come. Only silence in the middle counts as frozen.
-func heavy(ctx context.Context, l Link, d DNSConfig, silence time.Duration) error {
-	to, err := netip.ParseAddr(d.Address)
-	if err != nil {
-		return err
-	}
-	c, err := l.DialTCP(ctx, netip.AddrPortFrom(to, 53))
-	if err != nil {
-		return err
-	}
-	defer c.Close()
-	q := new(dns.Msg)
-	// the keys of the root are the longest short question
-	q.SetQuestion(".", dns.TypeDNSKEY)
-	b, _ := q.Pack()
-	one := binary.BigEndian.AppendUint16(nil, uint16(len(b)))
-	one = append(one, b...)
-	// random IDs, so that the packets are not all alike
-	batch := func(n int) []byte {
-		out := make([]byte, 0, n*len(one))
-		for range n {
-			at := len(out)
-			out = append(out, one...)
-			_, _ = rand.Read(out[at+2 : at+4])
-		}
-		return out
-	}
-	got := 0
-	for range 40 {
-		if got >= heavyBytes {
-			return nil
-		}
-		const n = 32
-		if _, err := c.Write(batch(n)); err != nil {
-			return err
-		}
-		for range n {
-			var a []byte
-			// ctx may end as well, that says nothing about the way
-			err := withTimeout(ctx, silence, c, func() (err error) { a, err = readFrame(c); return })
-			if err != nil {
-				if got > 0 && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-					return errFrozen
-				}
-				if errors.Is(err, io.EOF) {
-					// the DNS has had enough of the questions
-					return nil
-				}
-				return err
-			}
-			got += len(a) + 2
-		}
-	}
-	return nil
-}
-
-// weigh checks the link in use once in a network and leaves it if it freezes.
-func (g *group) weigh(a *active) {
-	if !g.smart || !a.heavy() || len(g.candidates) < 2 || !g.memory.weighing(a.key()) {
-		return
-	}
-	for range 2 {
-		ctx, cancel := context.WithTimeout(g.ctx, 40*time.Second)
-		err := heavy(ctx, a, g.dns, g.silence)
-		cancel()
-		if g.cur.Load() != a {
-			// it was cut in the middle, so nothing is known
-			g.memory.forget(a.key())
-			return
-		}
-		if err != errFrozen {
-			return
-		}
-		// it must be the weight and not a network that is gone
-		if _, err := g.probe(g.ctx, a, a.patience(5*time.Second)); err != nil {
-			g.memory.forget(a.key())
-			return
-		}
-	}
-	g.memory.spoil(a.key())
-	select {
-	case g.frozen <- struct{}{}:
-	default:
-	}
-}
-
-// usable are the ways that are not known to freeze here. If all of them do, any is better than none.
-func (g *group) usable() []candidate {
-	out := slices.DeleteFunc(slices.Clone(g.candidates), func(c candidate) bool { return g.smart && g.memory.spoiled(c.key()) })
-	if len(out) == 0 {
-		return g.candidates
-	}
-	return out
-}
-
-type weight struct {
-	bad bool
-	at  time.Time
-}
-
-// weighing says whether the way has to be weighed here, and takes it for good until it turns out otherwise.
-func (m *memory) weighing(key string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.weights == nil {
-		m.weights = map[string]weight{}
-	}
-	key = m.net + "/" + key
-	w, ok := m.weights[key]
-	if ok && time.Since(w.at) < goodFor && !(w.bad && time.Since(w.at) > badFor) {
-		return false
-	}
-	m.weights[key] = weight{at: time.Now()}
-	return true
-}
-
-func (m *memory) forget(key string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.weights, m.net+"/"+key)
-}
-
-func (m *memory) spoil(key string) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.weights[m.net+"/"+key] = weight{bad: true, at: time.Now()}
-}
-
-func (m *memory) spoiled(key string) bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	w := m.weights[m.net+"/"+key]
-	return w.bad && time.Since(w.at) < badFor
 }
 
 // Echo sends some text over one way to an address that gives it back, for trying a way out.

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -136,6 +137,72 @@ func TestLiveLink(t *testing.T) {
 				t.Fatal("no answer from a site", err)
 			}
 			t.Log("ping", a.ping.Round(time.Millisecond), "site answered")
+		})
+	}
+}
+
+// TestLiveWays asks a real server for its ways and tries each of them. YOLO_OWNER is a file with the link of a client.
+func TestLiveWays(t *testing.T) {
+	path := os.Getenv("YOLO_OWNER")
+	if path == "" {
+		t.Skip()
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := Import(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &l[0]
+	i := slices.IndexFunc(s.Links, func(l LinkConf) bool { return l.Kind == "xray" })
+	open := func(c candidate, _ int) (Link, error) { return openLink(c.server.Links[c.link]) }
+	group := func(s *Server, i int) *group {
+		g := newGroup("live", &Config{DNS: DNSConfig{Address: "193.33.167.81", Name: "dns.pyfold.org"}}, &memory{lessons: map[string]map[string]Lesson{}}, []candidate{{s, i}}, open, func() {})
+		g.start()
+		return g
+	}
+	wait := func(t *testing.T, g *group) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		a, err := g.wait(ctx)
+		if err != nil {
+			t.Fatal(err, g.state().Error)
+		}
+		for range 100 {
+			if a.session.Load() != 0 {
+				t.Log("ping", a.ping)
+				return
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Fatal("no session")
+	}
+	g := group(s, i)
+	defer g.cancel()
+	wait(t, g)
+	out, err := g.admin(s.ID, askBridges)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Bridges []LinkConf }
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	all := &Server{ID: s.ID, Links: slices.Concat(s.Links, got.Bridges)}
+	fillKeys(all)
+	for i := len(s.Links); i < len(all.Links); i++ {
+		if all.Links[i].Kind == "bridge" && s.kinds("bridge") {
+			continue
+		}
+		t.Run(all.Links[i].way(), func(t *testing.T) {
+			t.Parallel()
+			own := *all
+			own.ID += own.Links[i].way()
+			g := group(&own, i)
+			t.Cleanup(g.cancel)
+			wait(t, g)
 		})
 	}
 }

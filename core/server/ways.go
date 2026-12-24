@@ -68,7 +68,7 @@ func (b *Bridge) prepare(old *Bridge, listen string, port int) error {
 }
 
 func wayPort(kind, ip string) (int, error) {
-	for _, p := range map[string][]int{"wg": {51820, 51821, 1194, 4500}, "hy2": {443, 8443, 2053, 2096}, "ss": {8388, 9443, 2087, 2096}}[kind] {
+	for _, p := range map[string][]int{"wg": {51820, 51821, 1194, 4500}, "hy2": {8443, 2053, 2096}, "ss": {8388, 9443, 2087, 2096}}[kind] {
 		at := net.JoinHostPort(ip, strconv.Itoa(p))
 		if kind != "wg" {
 			l, err := net.Listen("tcp4", at)

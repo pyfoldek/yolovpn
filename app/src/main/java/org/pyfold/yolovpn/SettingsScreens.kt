@@ -53,7 +53,7 @@ fun SettingsScreen(ui: Ui, back: () -> Unit, open: (String) -> Unit) {
 }
 
 object BuildConfigVersion {
-    const val name = "0.5.0"
+    const val name = "0.5.1"
 }
 
 @Composable
@@ -224,14 +224,14 @@ fun NetworkScreen(ui: Ui, change: ((Settings) -> Settings) -> Unit, back: () -> 
     Page("Сеть и сценарии", back) {
         item {
             Group(title = "Как подключаться") {
-                Pick("Умный", s.prefer == "smart", "Идёт быстрым путём, а обход включает сам и только в тех сетях, где без него никак", D.drawable.ic_tune) { change { it.copy(prefer = "smart") } }
+                Pick("Обход через Gcore", s.prefer == "cdn", "Для белых списков. Если не ответит, приложение возьмёт другой путь. На всех 1 ТБ в месяц", D.drawable.ic_route) { change { it.copy(prefer = "cdn") } }
                 Pick("Только быстрый", s.prefer == "fast", "Обход выключен. В сетях с белыми списками не подключится", D.drawable.ic_bolt) { change { it.copy(prefer = "fast") } }
             }
         }
         item {
             val can = remember(s.servers) { s.servers.flatMapTo(HashSet()) { it.ways() } }
             Group(title = "Или один протокол, без запасных") {
-                for (w in Way.all) {
+                for (w in Way.all - "cdn") {
                     if (w in can || s.prefer == w) Pick(Way.name(w), s.prefer == w, wayText(w), wayIcon(w)) { change { it.copy(prefer = w) } }
                     else Line(Way.name(w), text = "Твои серверы его пока не умеют", icon = wayIcon(w))
                 }
@@ -316,7 +316,7 @@ fun wayText(way: String) = when (way) {
     "xray" -> "Стелс: выглядит как обычный сайт"
     "ss" -> "Стелс: похож на шум"
     "call" -> "Пакеты начинаются как у видеозвонка"
-    "cdn" -> "Для белых списков. На всех 1 ТБ в месяц"
+    "cdn" -> "Для белых списков, через сеть Gcore"
     "sni" -> "Притворяется сайтом из белого списка. Помогает не везде"
     else -> "Для сетей с белыми списками"
 }

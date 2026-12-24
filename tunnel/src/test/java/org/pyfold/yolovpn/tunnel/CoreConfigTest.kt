@@ -37,10 +37,10 @@ class CoreConfigTest {
     }
 
     @Test
-    fun everybodyStartsWithTheSmartChoice() {
-        val s = json.decodeFromString<Settings>("""{"way":"bridge","bypass":"sni"}""")
-        assertEquals("smart", s.prefer)
-        assertEquals("smart", json.parseToJsonElement(s.toCore { null }).jsonObject["prefer"]!!.jsonPrimitive.content)
+    fun everybodyStartsWithTheCdn() {
+        val s = json.decodeFromString<Settings>("""{"way":"bridge","mode":"smart"}""")
+        assertEquals("cdn", s.prefer)
+        assertEquals("cdn", json.parseToJsonElement(s.toCore { null }).jsonObject["prefer"]!!.jsonPrimitive.content)
     }
 
     @Test

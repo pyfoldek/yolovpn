@@ -11,8 +11,8 @@ android {
         applicationId = "org.pyfold.yolovpn"
         minSdk = 29
         targetSdk = 36
-        versionCode = 7
-        versionName = "0.5.0"
+        versionCode = 8
+        versionName = "0.5.1"
     }
     val keystore = System.getenv("YOLOVPN_KEYSTORE")
     if (!keystore.isNullOrEmpty()) {

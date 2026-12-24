@@ -19,9 +19,9 @@ data class Settings(
     val block: List<String> = emptyList(),
     val allow: List<String> = emptyList(),
     val trackers: Boolean = true,
-    // was "way" up to 0.4.1, where the bypass was the first choice: now everybody starts with the smart one
-    /** "smart", "fast" for never a bypass, or the only way to use, see [Way] */
-    @SerialName("mode") val prefer: String = "smart",
+    // was "way" up to 0.4.1 and "mode" in 0.5.0, with other values
+    /** "cdn" with the others behind it, "fast" for never a bypass, or the only way to use, see [Way] */
+    @SerialName("path") val prefer: String = "cdn",
     /** Russian apps and sites go past the VPN */
     val russian: Boolean = true,
     val wall: Wall = Wall(),

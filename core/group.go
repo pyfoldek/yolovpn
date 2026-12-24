@@ -41,7 +41,8 @@ type group struct {
 	dns        DNSConfig
 	backup     *DNSConfig
 	memory     *memory
-	smart      bool
+	cdn        bool // the CDN first
+	fast       bool // the best of the usual ways, and what has worked in this network goes first
 	candidates []candidate
 	open       func(candidate, int) (Link, error)
 	changed    func()
@@ -66,19 +67,16 @@ type group struct {
 	secondBad  time.Time
 	noiseUntil atomic.Int64
 	noising    atomic.Bool
-	frozen     chan struct{} // the link in use lets only a little through
-	silence    time.Duration // how long nothing may come before a connection counts as frozen
-	rechecks   int           // how often the usual ways were tried since the bridge was taken
-	bridged    time.Time     // when the bridge was last in use, only for run and race
-	escaped    time.Time     // when the others were last tried instead of it
-	pinged     time.Time     // when its streams were last kept awake
+	bridged    time.Time // when the bridge was last in use, only for run and race
+	escaped    time.Time // when the others were last tried instead of it
+	pinged     time.Time // when its streams were last kept awake
 	looked     atomic.Int64
 	listed     atomic.Bool  // the network lets only known sites through
 	tries      atomic.Int32 // every failure of Reality changes its mask
 }
 
 func newGroup(name string, c *Config, m *memory, cs []candidate, open func(candidate, int) (Link, error), changed func()) *group {
-	g := &group{name: name, dns: c.DNS, backup: c.Backup, memory: m, streams: map[*Stream]struct{}{}, again: make(chan struct{}, 1), frozen: make(chan struct{}, 1), silence: 6 * time.Second, smart: smart(c.Prefer), candidates: cs, open: open, changed: changed,
+	g := &group{name: name, dns: c.DNS, backup: c.Backup, memory: m, streams: map[*Stream]struct{}{}, again: make(chan struct{}, 1), cdn: c.Prefer == "" || c.Prefer == WayCDN, fast: c.Prefer == WayFast, candidates: cs, open: open, changed: changed,
 		ready: make(chan struct{}), pings: map[string]int{}, suspect: make(chan struct{}, 1)}
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	return g
@@ -107,7 +105,7 @@ func (g *group) run() {
 	silent := 0
 	for g.ctx.Err() == nil {
 		if g.cur.Load() == nil {
-			if !g.race(g.usable(), false) {
+			if !g.race(g.candidates, false) {
 				select {
 				case <-time.After(backoff):
 				case <-g.suspect:
@@ -125,13 +123,7 @@ func (g *group) run() {
 		case <-g.suspect:
 			silent = 2
 		case <-g.again:
-			g.race(g.usable(), false)
-			continue
-		case <-g.frozen:
-			// if nothing else works it is still better than nothing
-			if g.race(g.usable(), true) {
-				lastUp, lastDown, silent = 0, 0, 0
-			}
+			g.race(g.candidates, false)
 			continue
 		case <-tick.C:
 			a := g.cur.Load()
@@ -142,9 +134,8 @@ func (g *group) run() {
 					g.ping()
 				}
 			}
-			if l := g.better(a.candidate); len(l) > 0 && time.Since(g.escaped) > g.pause() {
+			if l := g.better(a.candidate); len(l) > 0 && time.Since(g.escaped) > bridgeAgain {
 				g.escaped = time.Now()
-				g.rechecks++
 				if g.race(l, true) {
 					lastUp, lastDown, silent = 0, 0, 0
 					continue
@@ -162,7 +153,7 @@ func (g *group) run() {
 			silent = 0
 			a := g.cur.Load()
 			if _, err := g.probe(g.ctx, a, a.patience(3*time.Second)); err != nil && g.ctx.Err() == nil {
-				g.race(g.usable(), false)
+				g.race(g.candidates, false)
 			}
 		}
 	}
@@ -199,7 +190,7 @@ func (g *group) probe(ctx context.Context, l Link, limit time.Duration) (time.Du
 // learned moves to the way that is known to work in the network of now.
 func (g *group) learned() {
 	a := g.cur.Load()
-	if a == nil || !g.smart {
+	if a == nil || !g.fast {
 		return
 	}
 	if l, ok := g.memory.lesson(a.server.ID); ok && l.Kind != a.way() {
@@ -218,21 +209,23 @@ func (g *group) check() {
 	}
 }
 
-// pause is how long a bridge is used before the usual ways are tried again: the first time soon, as they may just
-// have been late.
-func (g *group) pause() time.Duration {
-	if g.rechecks == 0 {
-		return bridgeSoon
-	}
-	return bridgeAgain
-}
-
-// better are the ways to try again while this one is in use: a bridge is only for where nothing else works.
+// better are the ways to try again while this one is in use.
 func (g *group) better(now candidate) (out []candidate) {
+	if g.cdn && slices.ContainsFunc(g.candidates, func(c candidate) bool { return c.way() == WayCDN }) {
+		if now.way() == WayCDN {
+			return nil
+		}
+		for _, c := range g.candidates {
+			if c.way() == WayCDN {
+				out = append(out, c)
+			}
+		}
+		return
+	}
 	if now.kind() != "bridge" {
 		return nil
 	}
-	for _, c := range g.usable() {
+	for _, c := range g.candidates {
 		if c.kind() != "bridge" {
 			out = append(out, c)
 		}
@@ -265,7 +258,10 @@ func (g *group) race(candidates []candidate, keep bool) bool {
 	results := make(chan result, len(candidates))
 	limit := make(chan struct{}, 8)
 	preferred := func(c candidate) bool {
-		if l, ok := g.memory.lesson(c.server.ID); ok && g.smart {
+		if g.cdn {
+			return c.way() == WayCDN
+		}
+		if l, ok := g.memory.lesson(c.server.ID); ok && g.fast {
 			return c.way() == l.Kind
 		}
 		return c.kind() == "awg" || c.kind() == "hy2"
@@ -276,7 +272,12 @@ func (g *group) race(candidates []candidate, keep bool) bool {
 			// what is preferred gets a head start
 			if !preferred(c) && (mixed || c.kind() == "bridge" && len(candidates) > 1) {
 				start := 700 * time.Millisecond
-				if c.kind() == "bridge" {
+				if g.cdn && mixed {
+					// what was asked for gets its time
+					if start = 4 * time.Second; c.kind() == "bridge" {
+						start = 1500 * time.Millisecond
+					}
+				} else if c.kind() == "bridge" {
 					if start = bridgeHead; recent {
 						start = time.Second
 					}
@@ -391,16 +392,13 @@ loop:
 	if best != nil {
 		g.tries.Store(0)
 		g.escaped = time.Now()
-		g.rechecks = 0
 		if best.kind() == "bridge" {
 			g.bridged = time.Now()
 		}
-		if g.smart {
-			// also that a bridge was needed here: the next time it does not have to wait
+		if g.fast {
 			g.memory.learn(best.server.ID, best.way(), best.mask)
 		}
 		go g.detect(best)
-		go g.weigh(best)
 		g.mu.Lock()
 		followers := slices.Clone(g.followers)
 		g.mu.Unlock()
