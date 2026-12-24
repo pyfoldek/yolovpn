@@ -40,7 +40,7 @@ fun ServersScreen(ui: Ui, model: Model, outside: Outside) {
         Sheet("Добавить сервер", { adding = false }) {
             val u = url
             if (u == null) {
-                AddWays { way ->
+                AddWays(model.door() != null) { way ->
                     when (way) {
                         "url" -> url = ""
                         else -> {
@@ -50,6 +50,7 @@ fun ServersScreen(ui: Ui, model: Model, outside: Outside) {
                                 "paste" -> clip.getText()?.text?.let(model::import) ?: model.say("Буфер пуст")
                                 "file" -> outside.file()
                                 "own" -> model.ssh(SshForm())
+                                "door" -> model.addDoor()
                             }
                         }
                     }
@@ -110,7 +111,7 @@ fun ServerList(ui: Ui, onAdd: () -> Unit, onOpen: (String) -> Unit, onRefresh: (
 }
 
 @Composable
-fun AddWays(onWay: (String) -> Unit) {
+fun AddWays(door: Boolean = false, onWay: (String) -> Unit) {
     Group {
         Line("Сканировать QR-код", icon = D.drawable.ic_qr_code_2, onClick = { onWay("qr") })
         Line("Вставить ссылку", text = "yolo, vless, trojan, vmess, ss, vpn", icon = D.drawable.ic_content_paste, onClick = { onWay("paste") })
@@ -118,6 +119,7 @@ fun AddWays(onWay: (String) -> Unit) {
         Line("Подписка", text = "Список серверов по адресу", icon = D.drawable.ic_cloud_download, onClick = { onWay("url") })
     }
     Group {
+        if (door) Line("Встроенный сервер", text = "Общий, работает сразу", icon = D.drawable.ic_public, onClick = { onWay("door") })
         Line("Свой сервер", text = "Чистый VPS превратится в VPN сам", icon = D.drawable.ic_terminal, onClick = { onWay("own") })
     }
 }

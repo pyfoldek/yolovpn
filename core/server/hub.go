@@ -34,6 +34,7 @@ const (
 	patience    = 5 * time.Minute
 	streamsMost = 4096
 	portsMost   = 2048
+	doorMost    = 8 // times as much for the door, it is many phones
 )
 
 func init() { core.HeldMost = 256 << 20 }
@@ -46,7 +47,7 @@ var closedNets = func() (out []netip.Prefix) {
 }()
 
 func open(a netip.AddrPort) bool {
-	return a.Addr().Is4() && a.Port() != 0 && !slices.ContainsFunc(closedNets, func(p netip.Prefix) bool { return p.Contains(a.Addr()) })
+	return a.Addr().Is4() && a.Port() != 0 && a.Port() != mail && !slices.ContainsFunc(closedNets, func(p netip.Prefix) bool { return p.Contains(a.Addr()) })
 }
 
 // Hub is the session on the side of the server: it holds the connections to the world while the phone changes its ways.
@@ -59,6 +60,7 @@ type Hub struct {
 	save    func() error
 	mu      sync.Mutex // of the clients
 	tokens  map[[32]byte]string
+	door    string           // its address, does not change while the server runs
 	past    map[string]int64 // bytes of a client at the last look
 	smu     sync.Mutex
 	streams map[streamKey]*remote
@@ -88,8 +90,20 @@ func NewHub(c *Config, d *device.Device, save func() error) *Hub {
 	if len(c.Clients) > 0 && !slices.ContainsFunc(c.Clients, func(k Client) bool { return k.Owner }) && !c.Clients[0].Guest {
 		c.Clients[0].Owner = true
 	}
+	for _, k := range c.Clients {
+		if k.Door {
+			h.door = k.Address
+		}
+	}
 	h.refresh()
 	return h
+}
+
+func (h *Hub) most(who string, n int) int {
+	if who == h.door {
+		return n * doorMost
+	}
+	return n
 }
 
 func (h *Hub) refresh() {
@@ -223,7 +237,7 @@ func (h *Hub) stream(who string, m *core.Hello) (s *remote, fresh bool, status b
 	if m.Kind == core.HelloJoin {
 		return nil, false, core.StatusGone
 	}
-	if !open(m.To) || h.count[who] >= streamsMost {
+	if !open(m.To) || h.count[who] >= h.most(who, streamsMost) {
 		return nil, false, core.StatusDenied
 	}
 	s = new(remote)
@@ -373,7 +387,7 @@ func (h *Hub) port(u *net.UDPConn, k portKey, make_ bool) *port {
 	if p := h.ports[k]; p != nil || !make_ {
 		return p
 	}
-	if h.pcount[k.client] >= portsMost {
+	if h.pcount[k.client] >= h.most(k.client, portsMost) {
 		return nil
 	}
 	c, err := net.ListenUDP("udp4", nil)

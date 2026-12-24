@@ -114,7 +114,7 @@ func checked(in []Server) ([]Server, error) {
 			switch {
 			case l.Kind == "awg" && l.AWG != nil:
 				_, err = l.AWG.uapi(l.AWG.Endpoint)
-			case l.Kind == "xray" && len(l.Xray) > 0:
+			case (l.Kind == "xray" || l.Kind == "bridge") && len(l.Xray) > 0:
 				var x *xrayLink
 				if x, err = newXray(l.Xray); err == nil {
 					x.Close()

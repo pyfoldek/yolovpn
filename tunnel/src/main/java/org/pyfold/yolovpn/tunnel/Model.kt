@@ -25,6 +25,8 @@ data class Settings(
     /** Russian apps and sites go past the VPN */
     val russian: Boolean = true,
     val wall: Wall = Wall(),
+    /** the server that comes with the app has been offered once */
+    val met: Boolean = false,
     /** the devices of the access point go through the VPN too, needs root */
     val share: Boolean = false,
     /** the second network next to Wi-Fi: off, guard, sum */
@@ -44,7 +46,7 @@ data class Settings(
 )
 
 @Serializable
-data class Server(val id: String, val name: String, val links: List<JsonObject> = emptyList(), val source: String = "") {
+data class Server(val id: String, val name: String, val links: List<JsonObject> = emptyList(), val source: String = "", val token: String = "") {
     fun kinds() = links.mapNotNull { it["kind"]?.jsonPrimitive?.content }
     fun has(kind: String) = kind in kinds()
 }

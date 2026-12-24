@@ -7,4 +7,5 @@ local.properties
 tunnel/libs/
 tunnel/src/main/jniLibs/
 app/src/main/assets/server/
+app/src/main/assets/door
 screens/

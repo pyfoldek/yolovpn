@@ -81,6 +81,13 @@ jobs:
         run: |
           test -n "$KEYSTORE"
           echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/yolovpn.jks"
+      - name: Put in the server for everybody
+        env:
+          DOOR: ${{ secrets.DOOR }}
+        run: |
+          test -n "$DOOR"
+          mkdir -p app/src/main/assets
+          printf %s "$DOOR" > app/src/main/assets/door
       - name: Build
         env:
           YOLOVPN_KEYSTORE: ${{ runner.temp }}/yolovpn.jks
@@ -92,7 +99,7 @@ jobs:
           TOOLS="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
           "$TOOLS/apksigner" verify --print-certs YoloVPN.apk
           "$TOOLS/aapt2" dump permissions YoloVPN.apk
-          unzip -l YoloVPN.apk | grep -E 'libgojni|assets/server'
+          unzip -l YoloVPN.apk | grep -E 'libgojni|assets/(server|door)'
           ls -l YoloVPN.apk
       - uses: actions/upload-artifact@v4
         with:

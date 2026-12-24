@@ -235,7 +235,8 @@ class Model(app: Application) : AndroidViewModel(app) {
         change { s ->
             // what comes again takes the place of what was there, its name stays
             val fresh = list.map { n -> s.servers.firstOrNull { it.id == n.id }?.let { o -> n.copy(name = o.name, links = n.links + if (n.has("bridge")) emptyList() else o.links.filter { it.isBridge() }) } ?: n }.distinctBy { it.id }
-            val all = s.servers.filter { o -> fresh.none { it.id == o.id } } + fresh
+            // the server that came with the app makes way for one's own
+            val all = s.servers.filter { o -> fresh.none { it.id == o.id } && o.id != hub.door?.id } + fresh
             s.copy(servers = all, rooms = s.rooms.map { r -> chain(r, all) })
         }
         say(if (list.size == 1) "Добавлен: ${list[0].name}" else "Добавлено серверов: ${list.size}")
@@ -248,6 +249,10 @@ class Model(app: Application) : AndroidViewModel(app) {
         val entry = all.firstOrNull { it.id != exit.id } ?: return r
         return r.copy(entry = entry.id, exit = exit.id)
     }
+
+    /** The server that comes with the app, if it is not in the list. */
+    fun door() = hub.door?.takeIf { d -> hub.settings.value.servers.none { it.id == d.id } }
+    fun addDoor() = door()?.let { d -> change { it.copy(servers = it.servers + d) } }
 
     fun import(text: String) = load { Mobile.importServers(text) }
 

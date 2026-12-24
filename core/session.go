@@ -116,6 +116,9 @@ func SessionToken(preshared string) [32]byte {
 
 // token is set for servers that this app has installed: only they are asked for a session.
 func (s *Server) token() ([32]byte, bool) {
+	if s.Token != "" {
+		return SessionToken(s.Token), true
+	}
 	for _, l := range s.Links {
 		if l.AWG == nil || l.AWG.Preshared == "" {
 			continue

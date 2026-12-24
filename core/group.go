@@ -372,7 +372,9 @@ loop:
 	g.mu.Lock()
 	g.failed = ""
 	if best == nil && last != nil {
-		g.failed = last.Error()
+		if g.failed = last.Error(); errors.Is(last, context.DeadlineExceeded) {
+			g.failed = "Ни один путь до сервера не ответил"
+		}
 	}
 	old := g.cur.Swap(best)
 	select {

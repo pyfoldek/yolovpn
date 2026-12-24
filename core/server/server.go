@@ -12,6 +12,7 @@ import (
 	"math/big"
 	"net"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +55,8 @@ type Client struct {
 	// Owner may invite guests. The first client is the one that the server was made for.
 	Owner bool `json:"owner,omitempty"`
 	Guest bool `json:"guest,omitempty"`
+	// Door is the one that everybody comes in by who has no server of their own. It goes with the app.
+	Door bool `json:"door,omitempty"`
 	// Until is when the access of a guest ends, Limit is how many bytes it has, both without an end if 0
 	Until int64 `json:"until,omitempty"`
 	Limit int64 `json:"limit,omitempty"`
@@ -141,19 +144,53 @@ func (c *Config) AddClient(name string) (*core.Server, error) {
 	s := &core.Server{ID: hex.EncodeToString(random(6)), Name: c.Name, Links: []core.LinkConf{{Kind: "awg", Name: "AmneziaWG", AWG: &core.AWGConf{
 		PrivateKey: base64.StdEncoding.EncodeToString(key.Bytes()), Addresses: []string{k.Address + "/32"}, PublicKey: public,
 		Preshared: k.Preshared, Endpoint: net.JoinHostPort(c.Host, strconv.Itoa(c.AWGPort)), Params: c.Params}}}}
-	if r := c.Reality; r != nil {
-		rk, err := privateKey(r.Key, base64.RawURLEncoding)
-		if err != nil {
+	l, err := c.realityLink(&k)
+	if err != nil {
+		return nil, err
+	}
+	s.Links = append(s.Links, l...)
+	return s, nil
+}
+
+func (c *Config) realityLink(k *Client) ([]core.LinkConf, error) {
+	r := c.Reality
+	if r == nil {
+		return nil, nil
+	}
+	rk, err := privateKey(r.Key, base64.RawURLEncoding)
+	if err != nil {
+		return nil, err
+	}
+	out, _ := json.Marshal(map[string]any{"protocol": "vless",
+		"settings": map[string]any{"address": c.Host, "port": r.Port, "id": k.UUID, "encryption": "none", "flow": "xtls-rprx-vision-udp443"},
+		"streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{
+			"serverName": r.ServerName, "fingerprint": "chrome", "shortId": r.ShortID,
+			"publicKey": base64.RawURLEncoding.EncodeToString(rk.PublicKey().Bytes())}}})
+	return []core.LinkConf{{Kind: "xray", Name: "VLESS Reality", Xray: out}}, nil
+}
+
+// OpenDoor is for the app: a server that works for whoever has it. AmneziaWG is not in it, as its keys are for one
+// phone at a time. Asking again gives the same one, so the phones that have it go on.
+func (c *Config) OpenDoor() (*core.Server, error) {
+	i := slices.IndexFunc(c.Clients, func(k Client) bool { return k.Door })
+	if i < 0 {
+		if _, err := c.AddClient("door"); err != nil {
 			return nil, err
 		}
-		out, _ := json.Marshal(map[string]any{"protocol": "vless",
-			"settings": map[string]any{"address": c.Host, "port": r.Port, "id": k.UUID, "encryption": "none", "flow": "xtls-rprx-vision-udp443"},
-			"streamSettings": map[string]any{"network": "tcp", "security": "reality", "realitySettings": map[string]any{
-				"serverName": r.ServerName, "fingerprint": "chrome", "shortId": r.ShortID,
-				"publicKey": base64.RawURLEncoding.EncodeToString(rk.PublicKey().Bytes())}}})
-		s.Links = append(s.Links, core.LinkConf{Kind: "xray", Name: "VLESS Reality", Xray: out})
+		i = len(c.Clients) - 1
+		c.Clients[i].Door = true
 	}
-	return s, nil
+	k := &c.Clients[i]
+	l, err := c.realityLink(k)
+	if err != nil {
+		return nil, err
+	}
+	return &core.Server{ID: "door", Name: "Встроенный", Token: k.Preshared, Links: append(l, c.links(k)...)}, nil
+}
+
+// CloseDoor turns away everybody who came by it.
+func (c *Config) CloseDoor() {
+	c.Clients = slices.DeleteFunc(c.Clients, func(k Client) bool { return k.Door })
 }
 
 func privateKey(s string, e *base64.Encoding) (*ecdh.PrivateKey, error) {
@@ -224,12 +261,15 @@ func (c *Config) Xray(closed []string) (*xcore.Instance, error) {
 	return startXray(j)
 }
 
+// mail between servers: nobody but those who send spam wants it from a VPN.
+const mail = 25
+
 // freedom goes out to the world, and to nothing that is closed but the sessions.
 func freedom(closed []string) map[string]any {
 	f := map[string]any{"domainStrategy": "UseIPv4"}
 	if len(closed) > 0 {
 		f["firewall"] = []any{map[string]any{"action": "allow", "ip": []string{core.SessionAt.Addr().String()}, "port": int(core.SessionAt.Port())},
-			map[string]any{"action": "block", "ip": closed}, map[string]any{"action": "allow"}}
+			map[string]any{"action": "block", "ip": closed}, map[string]any{"action": "block", "port": mail}, map[string]any{"action": "allow"}}
 	}
 	return f
 }

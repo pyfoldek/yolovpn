@@ -20,12 +20,14 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import org.pyfold.yolo.core.mobile.Mobile
 import org.pyfold.yolovpn.tunnel.Firewall
 import org.pyfold.yolovpn.tunnel.outside
 import org.pyfold.yolovpn.tunnel.placed
 import org.pyfold.yolovpn.tunnel.ITunnel
 import org.pyfold.yolovpn.tunnel.ITunnelWatcher
 import org.pyfold.yolovpn.tunnel.Phase
+import org.pyfold.yolovpn.tunnel.Server
 import org.pyfold.yolovpn.tunnel.Settings
 import org.pyfold.yolovpn.tunnel.Store
 import org.pyfold.yolovpn.tunnel.TunnelService
@@ -76,7 +78,10 @@ class Hub(private val context: Context) {
 
     init {
         // apps come and go and get other numbers, so the rules are made anew at every start
-        disk.launch { mine.value.let { if (it.wall.on) raise(it) } }
+        disk.launch {
+            meet()
+            mine.value.let { if (it.wall.on) raise(it) }
+        }
     }
 
     private fun raise(s: Settings) {
@@ -87,6 +92,30 @@ class Hub(private val context: Context) {
         if (r.ok || !s.wall.on) return
         said.value = "Файрвол не включился: " + r.out.lines().last()
         main.launch { change { it.copy(wall = it.wall.copy(on = false)) } }
+    }
+
+    /** The server that comes with the app, for those who have none. Builds without the secret have no such thing. */
+    val door: Server? by lazy {
+        runCatching {
+            val text = context.assets.open("door").use { it.readBytes().decodeToString() }
+            json.decodeFromString<List<Server>>(Mobile.importServers(text)).first()
+        }.getOrNull()
+    }
+
+    private fun meet() {
+        val d = door ?: return
+        main.launch {
+            change { s ->
+                val old = s.servers.firstOrNull { it.id == d.id }
+                when {
+                    // a new version of the app may bring other keys
+                    old != null && (old.token != d.token || old.links.toSet() != d.links.toSet()) ->
+                        s.copy(met = true, servers = s.servers.map { if (it.id == d.id) d.copy(name = it.name) else it })
+                    old == null && !s.met -> s.copy(met = true, servers = s.servers.ifEmpty { listOf(d) })
+                    else -> s
+                }
+            }
+        }
     }
 
     private val asked = HashSet<String>()

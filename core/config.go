@@ -58,6 +58,8 @@ type Server struct {
 	Links []LinkConf `json:"links"`
 	// Source is the subscription that the server came from.
 	Source string `json:"source,omitempty"`
+	// Token opens the sessions of a server that is reached without AmneziaWG.
+	Token string `json:"token,omitempty"`
 }
 
 // LinkConf is one way to reach a server.

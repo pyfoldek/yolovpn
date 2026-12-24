@@ -6,6 +6,7 @@
 //	yoloserver add <name>      one more client, prints its link
 //	yoloserver bridge cdn <domain> [port]   a way through networks with a list; the CDN takes it from that port
 //	yoloserver bridge sni <site> [port]
+//	yoloserver door [close]    the server that goes with the app for everybody, prints its link
 //	yoloserver uninstall
 package main
 
@@ -85,6 +86,8 @@ func main() {
 		err = add(name)
 	case "bridge":
 		err = bridge(os.Args[2:])
+	case "door":
+		err = door(os.Args[2:])
 	case "upgrade":
 		// a newer program in place of the one that runs
 		var self string
@@ -259,6 +262,38 @@ func bridge(args []string) error {
 		return err
 	}
 	return exec.Command("systemctl", "restart", "yolovpn").Run()
+}
+
+func door(args []string) error {
+	if len(args) > 1 || len(args) == 1 && args[0] != "close" {
+		return errors.New("door or door close")
+	}
+	c, err := load()
+	if err != nil {
+		return err
+	}
+	link := ""
+	if len(args) == 1 {
+		c.CloseDoor()
+	} else {
+		s, err := c.OpenDoor()
+		if err != nil {
+			return err
+		}
+		if link, err = core.Bundle([]core.Server{*s}); err != nil {
+			return err
+		}
+	}
+	if err := save(c); err != nil {
+		return err
+	}
+	if err := exec.Command("systemctl", "restart", "yolovpn").Run(); err != nil {
+		return err
+	}
+	if link != "" {
+		fmt.Println(link)
+	}
+	return nil
 }
 
 func place(self string) error {
