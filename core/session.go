@@ -3,8 +3,10 @@ package core
 import (
 	"bufio"
 	"context"
+	"crypto/ecdh"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -30,7 +32,7 @@ import (
 // SessionAt is where a server of YoloVPN listens inside of its tunnels.
 var SessionAt = netip.MustParseAddrPort("10.77.0.1:7070")
 
-var sessionNet = netip.MustParsePrefix("10.77.0.0/24")
+var sessionNet = netip.MustParsePrefix("10.77.0.0/16")
 
 const (
 	HelloOpen byte = iota + 1
@@ -662,7 +664,7 @@ func disguise(l LinkConf, mask int) LinkConf {
 func (g *group) admin(server, request string) (string, error) {
 	a := g.cur.Load()
 	need := int32(sessionOwner)
-	if request == askBridges {
+	if request == askBridges || strings.HasPrefix(request, askJoin) {
 		need = sessionYes
 	}
 	if a == nil || a.server.ID != server || a.session.Load()&need == 0 {
@@ -704,12 +706,60 @@ func ReadBlock(r io.Reader) ([]byte, error) {
 	return b, err
 }
 
+// askJoin begins the request of a phone that has come by the door and has no keys of its own yet.
+const askJoin = `{"op":"join","key":"`
+
 // askBridges is the one request that guests may send too.
 // Versions up to 0.4.1 ask without "all" and get no more than they know.
 const askBridges = `{"op":"bridges","all":true}`
 
 // Bridges asks a server for its ways through networks with a list.
-func (e *Engine) Bridges(server string) string { return e.Guests(server, askBridges) }
+// From the server that comes with the app it also gets the keys that are for this phone only.
+func (e *Engine) Bridges(server string) string {
+	if s := e.routes.Load().conf.server(server); s != nil && s.Token != "" {
+		if out, err := joined(s, func(q string) string { return e.Guests(server, q) }); err == nil {
+			return out
+		}
+	}
+	return e.Guests(server, askBridges)
+}
+
+// joined asks for keys and completes the answer with the private one, which the server never sees. The next time it is
+// the same key.
+func joined(s *Server, ask func(string) string) (string, error) {
+	private := ""
+	for _, l := range s.Links {
+		if l.Kind == "awg" && l.AWG != nil {
+			private = l.AWG.PrivateKey
+		}
+	}
+	b, err := base64.StdEncoding.DecodeString(private)
+	if err != nil {
+		return "", err
+	}
+	key, err := ecdh.X25519().NewPrivateKey(b)
+	if err != nil {
+		if key, err = ecdh.X25519().GenerateKey(rand.Reader); err != nil {
+			return "", err
+		}
+	}
+	var got struct {
+		Bridges []LinkConf `json:"bridges"`
+	}
+	if err := json.Unmarshal([]byte(ask(askJoin+base64.StdEncoding.EncodeToString(key.PublicKey().Bytes())+`"}`)), &got); err != nil {
+		return "", err
+	}
+	if len(got.Bridges) == 0 {
+		return "", errors.New("сервер не выдал ключи")
+	}
+	for i := range got.Bridges {
+		if l := &got.Bridges[i]; l.Kind == "awg" && l.AWG != nil {
+			l.AWG.PrivateKey = base64.StdEncoding.EncodeToString(key.Bytes())
+		}
+	}
+	out, err := json.Marshal(got)
+	return string(out), err
+}
 
 // Guests passes a request about guests on to a server.
 func (e *Engine) Guests(server, request string) string {

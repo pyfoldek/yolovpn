@@ -88,7 +88,7 @@ object Way {
     internal fun own(link: JsonObject): Boolean {
         if (link["kind"]?.jsonPrimitive?.content != "awg") return false
         val a = (link["awg"] as? JsonObject)?.get("addresses") as? JsonArray ?: return false
-        return a.any { it.jsonPrimitive.content.startsWith("10.77.0.") }
+        return a.any { it.jsonPrimitive.content.startsWith("10.77.") }
     }
 }
 

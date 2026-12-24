@@ -53,7 +53,7 @@ fun SettingsScreen(ui: Ui, back: () -> Unit, open: (String) -> Unit) {
 }
 
 object BuildConfigVersion {
-    const val name = "0.5.1"
+    const val name = "0.5.2"
 }
 
 @Composable
@@ -231,9 +231,10 @@ fun NetworkScreen(ui: Ui, change: ((Settings) -> Settings) -> Unit, back: () -> 
         item {
             val can = remember(s.servers) { s.servers.flatMapTo(HashSet()) { it.ways() } }
             Group(title = "Или один протокол, без запасных") {
+                val mine = s.servers.any { it.token.isNotEmpty() || "call" in it.ways() }
                 for (w in Way.all - "cdn") {
                     if (w in can || s.prefer == w) Pick(Way.name(w), s.prefer == w, wayText(w), wayIcon(w)) { change { it.copy(prefer = w) } }
-                    else Line(Way.name(w), text = "Твои серверы его пока не умеют", icon = wayIcon(w))
+                    else Line(Way.name(w), text = if (mine) "Появится после первого подключения" else "Твой сервер его не поддерживает", icon = wayIcon(w))
                 }
             }
         }

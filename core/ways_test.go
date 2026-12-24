@@ -106,7 +106,7 @@ func TestCDNFirst(t *testing.T) {
 		}
 		return fakeLink{}, nil
 	}), "sni", 4*time.Second)
-	settles(t, run(t, &memory{}, WayCDN, cs, func(c candidate) (Link, error) {
+	settles(t, run(t, &memory{}, WayCDN, []candidate{cs[0], cs[2], cs[3]}, func(c candidate) (Link, error) {
 		if c.kind() == "bridge" {
 			return nil, errNoRoute
 		}
@@ -122,5 +122,32 @@ func TestHysteriaLink(t *testing.T) {
 	}
 	if _, err := Import("hy2://a@192.0.2.1:443?insecure=1"); err == nil {
 		t.Error("without a check of the certificate")
+	}
+}
+
+// The private key stays the same and does not leave the phone.
+func TestJoined(t *testing.T) {
+	s := &Server{ID: "door", Token: "x"}
+	var asked []string
+	ask := func(q string) string {
+		asked = append(asked, q)
+		return `{"bridges":[{"kind":"awg","awg":{"addresses":["10.77.1.1/32"]}},{"kind":"wg","awg":{}}]}`
+	}
+	out, err := joined(s, ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Bridges []LinkConf }
+	_ = json.Unmarshal([]byte(out), &got)
+	key := got.Bridges[0].AWG.PrivateKey
+	if len(key) != 44 || got.Bridges[1].AWG.PrivateKey != "" || strings.Contains(asked[0], key) {
+		t.Fatal("wrong keys")
+	}
+	s.Links = got.Bridges
+	if again, _ := joined(s, ask); again != out || asked[0] != asked[1] {
+		t.Error("another key")
+	}
+	if _, err := joined(s, func(string) string { return `{"error":"это может только владелец"}` }); err == nil {
+		t.Error("an older server has no keys")
 	}
 }

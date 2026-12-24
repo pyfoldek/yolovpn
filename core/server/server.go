@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
-	"net"
 	"net/netip"
 	"slices"
 	"strconv"
@@ -57,6 +56,10 @@ type Client struct {
 	Guest bool `json:"guest,omitempty"`
 	// Door is the one that everybody comes in by who has no server of their own. It goes with the app.
 	Door bool `json:"door,omitempty"`
+	// Joined is a phone that came by the door and got keys for AmneziaWG and WireGuard only, see join.go. Seen is the
+	// day when it last asked.
+	Joined bool  `json:"joined,omitempty"`
+	Seen   int64 `json:"seen,omitempty"`
 	// Until is when the access of a guest ends, Limit is how many bytes it has, both without an end if 0
 	Until int64 `json:"until,omitempty"`
 	Limit int64 `json:"limit,omitempty"`
@@ -99,7 +102,7 @@ func NewConfig(name, host string, awgPort int) (*Config, error) {
 		from := 100 + i*500_000_000 + number(0, 200_000_000)
 		p["h"+strconv.Itoa(i+1)] = fmt.Sprintf("%d-%d", from, from+number(1_000_000, 200_000_000))
 	}
-	return &Config{Name: name, Host: host, Subnet: "10.77.0.1/24", AWGPort: awgPort, AWGKey: base64.StdEncoding.EncodeToString(key.Bytes()), Params: p}, nil
+	return &Config{Name: name, Host: host, Subnet: "10.77.0.1/16", AWGPort: awgPort, AWGKey: base64.StdEncoding.EncodeToString(key.Bytes()), Params: p}, nil
 }
 
 func (c *Config) AddReality(listen string, port int, target, name string) error {
@@ -133,17 +136,15 @@ func (c *Config) AddClient(name string) (*core.Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	own, err := privateKey(c.AWGKey, base64.StdEncoding)
-	if err != nil {
-		return nil, err
-	}
 	k := Client{Name: name, PublicKey: base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()),
 		Preshared: base64.StdEncoding.EncodeToString(random(32)), Address: ip.String(), UUID: uuid.NewString()}
 	c.Clients = append(c.Clients, k)
-	public := base64.StdEncoding.EncodeToString(own.PublicKey().Bytes())
-	s := &core.Server{ID: hex.EncodeToString(random(6)), Name: c.Name, Links: []core.LinkConf{{Kind: "awg", Name: "AmneziaWG", AWG: &core.AWGConf{
-		PrivateKey: base64.StdEncoding.EncodeToString(key.Bytes()), Addresses: []string{k.Address + "/32"}, PublicKey: public,
-		Preshared: k.Preshared, Endpoint: net.JoinHostPort(c.Host, strconv.Itoa(c.AWGPort)), Params: c.Params}}}}
+	a, err := c.awgLink(&k)
+	if err != nil {
+		return nil, err
+	}
+	a.AWG.PrivateKey = base64.StdEncoding.EncodeToString(key.Bytes())
+	s := &core.Server{ID: hex.EncodeToString(random(6)), Name: c.Name, Links: []core.LinkConf{a}}
 	l, err := c.realityLink(&k)
 	if err != nil {
 		return nil, err
@@ -170,7 +171,7 @@ func (c *Config) realityLink(k *Client) ([]core.LinkConf, error) {
 }
 
 // OpenDoor is for the app: a server that works for whoever has it. AmneziaWG is not in it, as its keys are for one
-// phone at a time. Asking again gives the same one, so the phones that have it go on.
+// phone at a time, a phone gets its own by join. Asking again gives the same one, so the phones that have it go on.
 func (c *Config) OpenDoor() (*core.Server, error) {
 	i := slices.IndexFunc(c.Clients, func(k Client) bool { return k.Door })
 	if i < 0 {
@@ -190,7 +191,7 @@ func (c *Config) OpenDoor() (*core.Server, error) {
 
 // CloseDoor turns away everybody who came by it.
 func (c *Config) CloseDoor() {
-	c.Clients = slices.DeleteFunc(c.Clients, func(k Client) bool { return k.Door })
+	c.Clients = slices.DeleteFunc(c.Clients, func(k Client) bool { return k.Door || k.Joined })
 }
 
 func privateKey(s string, e *base64.Encoding) (*ecdh.PrivateKey, error) {
@@ -244,7 +245,7 @@ func (c *Config) Xray(closed []string) (*xcore.Instance, error) {
 	r := c.Reality
 	var users []any
 	for _, k := range c.Clients {
-		if k.Open() {
+		if k.Open() && !k.Joined {
 			users = append(users, map[string]any{"id": k.UUID, "flow": "xtls-rprx-vision", "email": k.Address})
 		}
 	}

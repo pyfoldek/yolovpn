@@ -403,6 +403,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if c.Subnet == "10.77.0.1/24" {
+		// up to 0.5.1 there were no phones that join
+		c.Subnet = "10.77.0.1/16"
+	}
 	t, err := awgtun.CreateTUN(iface, 1280)
 	if err != nil {
 		return err
@@ -474,7 +478,7 @@ func run() error {
 // rules lets clients out to the internet and nowhere else: not to this machine's own services on private addresses
 // and not to its containers. Only chains named YOLOVPN and jumps for yolo0 are touched.
 func rules(c *server.Config, on bool) error {
-	const subnet = "10.77.0.0/24"
+	const subnet = "10.77.0.0/16"
 	ipt := func(args ...string) error {
 		out, err := exec.Command("iptables", append([]string{"-w", "5"}, args...)...).CombinedOutput()
 		if err != nil {
@@ -496,12 +500,16 @@ func rules(c *server.Config, on bool) error {
 		}
 		for ipt(append([]string{"-t", "nat", "-D"}, nat...)...) == nil {
 		}
+		// up to 0.5.1
+		nat[2] = "10.77.0.0/24"
+		for ipt(append([]string{"-t", "nat", "-D"}, nat...)...) == nil {
+		}
 		_ = ipt("-F", "YOLOVPN")
 		_ = ipt("-X", "YOLOVPN")
 		return nil
 	}
 	at := core.SessionAt
-	steps := [][]string{{"-N", "YOLOVPN"}}
+	steps := [][]string{{"-N", "YOLOVPN"}, {"-A", "YOLOVPN", "-p", "tcp", "--dport", "25", "-j", "DROP"}}
 	for _, p := range []string{"tcp", "udp"} {
 		steps = append(steps, []string{"-A", "YOLOVPN", "-d", at.Addr().String(), "-p", p, "--dport", strconv.Itoa(int(at.Port())), "-j", "ACCEPT"})
 	}
@@ -536,9 +544,9 @@ func nftRules(on bool) error {
 	}
 	cmd := exec.Command("nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(`table ip yolovpn {
- chain forward { type filter hook forward priority 0; iifname "yolo0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } drop; }
+ chain forward { type filter hook forward priority 0; iifname "yolo0" tcp dport 25 drop; iifname "yolo0" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 } drop; }
  chain input { type filter hook input priority 0; iifname "yolo0" ip daddr 10.77.0.1 meta l4proto { tcp, udp } th dport 7070 accept; iifname "yolo0" ip daddr { 10.0.0.0/8, 100.64.0.0/10, 172.16.0.0/12, 192.168.0.0/16 } drop; }
- chain nat { type nat hook postrouting priority 100; ip saddr 10.77.0.0/24 oifname != "yolo0" masquerade; }
+ chain nat { type nat hook postrouting priority 100; ip saddr 10.77.0.0/16 oifname != "yolo0" masquerade; }
 }`)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("nft: %s", out)

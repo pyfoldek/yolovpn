@@ -43,6 +43,9 @@ class App : Application() {
 /** What a server of one's own tells about itself, and may change. */
 fun JsonObject.isTold() = this["kind"]?.jsonPrimitive?.content in setOf("bridge", "wg", "hy2", "ss")
 
+/** Not made for this phone alone, as the keys of AmneziaWG are. */
+fun JsonObject.isShared() = this["kind"]?.jsonPrimitive?.content !in setOf("awg", "wg")
+
 val Context.hub get() = (applicationContext as App).hub
 
 /** The settings and the line to the tunnel. */
@@ -110,8 +113,11 @@ class Hub(private val context: Context) {
                 val old = s.servers.firstOrNull { it.id == d.id }
                 when {
                     // a new version of the app may bring other keys
-                    old != null && (old.token != d.token || old.links.toSet() != d.links.toSet()) ->
-                        s.copy(met = true, servers = s.servers.map { if (it.id == d.id) d.copy(name = it.name) else it })
+                    // the keys that this phone has got for itself stay as long as the door is the same
+                    old != null && (old.token != d.token || d.links.any { !it.isTold() && it !in old.links }) -> {
+                        val own = if (old.token == d.token) old.links.filter { !it.isShared() } else emptyList()
+                        s.copy(met = true, servers = s.servers.map { if (it.id == d.id) d.copy(name = it.name, links = d.links + own) else it })
+                    }
                     old == null && !s.met -> s.copy(met = true, servers = s.servers.ifEmpty { listOf(d) })
                     else -> s
                 }
@@ -130,7 +136,7 @@ class Hub(private val context: Context) {
                 val got = runCatching { json.parseToJsonElement(t!!.bridges(l.server)).jsonObject["bridges"]!!.jsonArray.map { it.jsonObject } }.getOrNull()
                 main.launch {
                     if (got == null) asked.remove(l.server) else change { x ->
-                        x.copy(servers = x.servers.map { v -> if (v.id == l.server) v.copy(links = v.links.filter { !it.isTold() } + got) else v })
+                        x.copy(servers = x.servers.map { v -> if (v.id == l.server) v.copy(links = v.links.filter { !it.isTold() && (it.isShared() || got.none { g -> g["kind"] == it["kind"] }) } + got) else v })
                     }
                 }
             }

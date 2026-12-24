@@ -196,6 +196,9 @@ func (b *Bridge) flow() string {
 
 // fits: the storage is for the owner, and the keys of WireGuard are for one phone at a time.
 func (b *Bridge) fits(k *Client) bool {
+	if k.Joined {
+		return b.Kind == "wg"
+	}
 	return k.UUID != "" && (b.Kind != "s3" || k.Owner) && (b.Kind != "wg" || !k.Door)
 }
 

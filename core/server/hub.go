@@ -62,6 +62,7 @@ type Hub struct {
 	mu      sync.Mutex // of the clients
 	tokens  map[[32]byte]string
 	door    string           // its address, does not change while the server runs
+	joins   []time.Time      // of the last minute
 	past    map[string]int64 // bytes of a client at the last look
 	smu     sync.Mutex
 	streams map[streamKey]*remote
@@ -110,7 +111,7 @@ func (h *Hub) most(who string, n int) int {
 func (h *Hub) refresh() {
 	h.tokens = map[[32]byte]string{}
 	for _, k := range h.conf.Clients {
-		if k.Open() {
+		if k.Open() && !k.Joined {
 			h.tokens[core.SessionToken(k.Preshared)] = k.Address
 		}
 	}
@@ -461,11 +462,11 @@ type GuestInfo struct {
 	Open  bool   `json:"open"`
 }
 
-// request answers a client. All that a guest may ask for are its own bridges.
+// request answers a client. All that a guest may ask for are its own bridges, and a phone at the door for keys.
 func (h *Hub) request(who string, owner bool, b []byte) []byte {
 	var q struct {
-		Op  string
-		All bool
+		Op, Key string
+		All     bool
 	}
 	if json.Unmarshal(b, &q) == nil && q.Op == "bridges" {
 		h.mu.Lock()
@@ -478,6 +479,20 @@ func (h *Hub) request(who string, owner bool, b []byte) []byte {
 					// an app that does not know the other protocols
 					l = slices.DeleteFunc(l, func(l core.LinkConf) bool { return l.Kind != "bridge" })
 				}
+			}
+		}
+		return must(map[string]any{"bridges": l})
+	}
+	if q.Op == "join" && who != "" && who == h.door {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		l, err := h.join(q.Key)
+		if err != nil {
+			return must(map[string]any{"error": err.Error()})
+		}
+		for i := range h.conf.Clients {
+			if k := &h.conf.Clients[i]; k.Door {
+				l = append(l, h.conf.links(k)...)
 			}
 		}
 		return must(map[string]any{"bridges": l})
@@ -598,7 +613,7 @@ func (h *Hub) users(k *Client) map[proxy.UserManager]proto.Message {
 			out[u] = account
 		}
 	}
-	if h.Xray != nil {
+	if h.Xray != nil && !k.Joined {
 		add(h.Xray, &vless.Account{Id: k.UUID, Flow: "xtls-rprx-vision"})
 	}
 	for kind, x := range h.bridges {

@@ -206,3 +206,81 @@ func TestLiveWays(t *testing.T) {
 		})
 	}
 }
+
+// TestLiveDoor gets keys from a real server by the link that goes with the app and tries what they are for.
+// YOLO_DOOR is a file with that link. One more phone stays on the server.
+func TestLiveDoor(t *testing.T) {
+	path := os.Getenv("YOLO_DOOR")
+	if path == "" {
+		t.Skip()
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := Import(strings.TrimSpace(string(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &l[0]
+	up := func(t *testing.T, s *Server, i int) *group {
+		open := func(c candidate, _ int) (Link, error) { return openLink(c.server.Links[c.link]) }
+		g := newGroup("live", &Config{DNS: DNSConfig{Address: "193.33.167.81", Name: "dns.pyfold.org"}}, &memory{lessons: map[string]map[string]Lesson{}}, []candidate{{s, i}}, open, func() {})
+		g.start()
+		t.Cleanup(g.cancel)
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		a, err := g.wait(ctx)
+		if err != nil {
+			t.Fatal(err, g.state().Error)
+		}
+		for i := 0; a.session.Load() == 0; i++ {
+			if i > 100 {
+				t.Fatal("no session")
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		t.Log(s.Links[i].way(), "ping", a.ping)
+		return g
+	}
+	g := up(t, s, slices.IndexFunc(s.Links, func(l LinkConf) bool { return l.Kind == "xray" }))
+	ask := func(q string) string {
+		out, err := g.admin(s.ID, q)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	out, err := joined(s, ask)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct{ Bridges []LinkConf }
+	if err := json.Unmarshal([]byte(out), &got); err != nil {
+		t.Fatal(err)
+	}
+	s.Links = append(s.Links[:1:1], got.Bridges...)
+	if again, err := joined(s, ask); err != nil || again != out {
+		t.Fatal("another phone the second time", err)
+	}
+	c := Config{Servers: []Server{*s}}
+	fillKeys(&c.Servers[0])
+	withCall(&c)
+	seen := map[string]bool{}
+	for i, l := range c.Servers[0].Links {
+		seen[l.way()] = true
+		if l.way() == "awg" || l.way() == "wg" || l.way() == "call" {
+			// one after another: AmneziaWG and the call have the same keys
+			t.Run(l.way(), func(t *testing.T) {
+				one := c.Servers[0]
+				one.ID += l.way()
+				up(t, &one, i)
+			})
+		}
+	}
+	for _, w := range []string{"awg", "wg", "hy2", "xray", "ss", "call", "cdn", "sni"} {
+		if !seen[w] {
+			t.Error("the server has no", w)
+		}
+	}
+}

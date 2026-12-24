@@ -301,7 +301,8 @@ class Model(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun link(s: Server): String = runCatching { Mobile.bundle(json.encodeToString(listOf(s))) }.getOrDefault("")
+    /** Another phone gets keys of its own from the server that comes with the app. */
+    fun link(s: Server): String = runCatching { Mobile.bundle(json.encodeToString(listOf(if (s.token.isEmpty()) s else s.copy(links = s.links.filter { it.isShared() })))) }.getOrDefault("")
 
     // --- a server of one's own
 
