@@ -53,7 +53,7 @@ fun SettingsScreen(ui: Ui, back: () -> Unit, open: (String) -> Unit) {
 }
 
 object BuildConfigVersion {
-    const val name = "0.5.2"
+    const val name = "0.5.3"
 }
 
 @Composable

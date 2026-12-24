@@ -68,15 +68,18 @@ type group struct {
 	noiseUntil atomic.Int64
 	noising    atomic.Bool
 	bridged    time.Time // when the bridge was last in use, only for run and race
+	rechecks   int       // how often it was tried since then
 	escaped    time.Time // when the others were last tried instead of it
 	pinged     time.Time // when its streams were last kept awake
 	looked     atomic.Int64
-	listed     atomic.Bool  // the network lets only known sites through
-	tries      atomic.Int32 // every failure of Reality changes its mask
+	listed     atomic.Bool   // the network lets only known sites through
+	frozen     chan struct{} // the link in use lets only a little through
+	silence    time.Duration // how long nothing may come before a connection counts as frozen
+	tries      atomic.Int32  // every failure of Reality changes its mask
 }
 
 func newGroup(name string, c *Config, m *memory, cs []candidate, open func(candidate, int) (Link, error), changed func()) *group {
-	g := &group{name: name, dns: c.DNS, backup: c.Backup, memory: m, streams: map[*Stream]struct{}{}, again: make(chan struct{}, 1), cdn: c.Prefer == "" || c.Prefer == WayCDN, fast: c.Prefer == WayFast, candidates: cs, open: open, changed: changed,
+	g := &group{name: name, dns: c.DNS, backup: c.Backup, memory: m, streams: map[*Stream]struct{}{}, again: make(chan struct{}, 1), frozen: make(chan struct{}, 1), silence: 6 * time.Second, cdn: c.Prefer == "" || c.Prefer == WayCDN, fast: c.Prefer == WayFast, candidates: cs, open: open, changed: changed,
 		ready: make(chan struct{}), pings: map[string]int{}, suspect: make(chan struct{}, 1)}
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	return g
@@ -103,9 +106,10 @@ func (g *group) run() {
 	backoff := time.Second
 	var lastUp, lastDown int64
 	silent := 0
+	var asked int64 // what the apps have sent since something last came back
 	for g.ctx.Err() == nil {
 		if g.cur.Load() == nil {
-			if !g.race(g.candidates, false) {
+			if !g.race(g.usable(), false) {
 				select {
 				case <-time.After(backoff):
 				case <-g.suspect:
@@ -123,7 +127,13 @@ func (g *group) run() {
 		case <-g.suspect:
 			silent = 2
 		case <-g.again:
-			g.race(g.candidates, false)
+			g.race(g.usable(), false)
+			continue
+		case <-g.frozen:
+			// if nothing else works it is still better than nothing
+			if g.race(g.usable(), true) {
+				lastUp, lastDown, silent, asked = 0, 0, 0, 0
+			}
 			continue
 		case <-tick.C:
 			a := g.cur.Load()
@@ -134,7 +144,8 @@ func (g *group) run() {
 					g.ping()
 				}
 			}
-			if l := g.better(a.candidate); len(l) > 0 && time.Since(g.escaped) > bridgeAgain {
+			if l := g.better(a.candidate); len(l) > 0 && time.Since(g.escaped) > g.pause() {
+				g.rechecks++
 				g.escaped = time.Now()
 				if g.race(l, true) {
 					lastUp, lastDown, silent = 0, 0, 0
@@ -142,6 +153,18 @@ func (g *group) run() {
 				}
 			}
 			up, down := a.up.Load(), a.down.Load()
+			if down != lastDown {
+				asked = 0
+			} else {
+				asked += up - lastUp
+			}
+			if asked > stalledAt && a.session.Load() != 0 && len(g.usable()) > 1 {
+				// the probe gets its answers and the apps do not. A session answers to everything that is sent, so it
+				// is no upload.
+				asked = 0
+				g.leave(a)
+				continue
+			}
 			if up > lastUp && down == lastDown {
 				silent++
 			} else {
@@ -153,7 +176,7 @@ func (g *group) run() {
 			silent = 0
 			a := g.cur.Load()
 			if _, err := g.probe(g.ctx, a, a.patience(3*time.Second)); err != nil && g.ctx.Err() == nil {
-				g.race(g.candidates, false)
+				g.race(g.usable(), false)
 			}
 		}
 	}
@@ -209,13 +232,22 @@ func (g *group) check() {
 	}
 }
 
+// pause is how long another way is used before the better ones are tried again: at first soon, they may just have
+// been late.
+func (g *group) pause() time.Duration {
+	if g.rechecks < 3 {
+		return bridgeSoon
+	}
+	return bridgeAgain
+}
+
 // better are the ways to try again while this one is in use.
 func (g *group) better(now candidate) (out []candidate) {
-	if g.cdn && slices.ContainsFunc(g.candidates, func(c candidate) bool { return c.way() == WayCDN }) {
+	if g.cdn && slices.ContainsFunc(g.usable(), func(c candidate) bool { return c.way() == WayCDN }) {
 		if now.way() == WayCDN {
 			return nil
 		}
-		for _, c := range g.candidates {
+		for _, c := range g.usable() {
 			if c.way() == WayCDN {
 				out = append(out, c)
 			}
@@ -225,7 +257,7 @@ func (g *group) better(now candidate) (out []candidate) {
 	if now.kind() != "bridge" {
 		return nil
 	}
-	for _, c := range g.candidates {
+	for _, c := range g.usable() {
 		if c.kind() != "bridge" {
 			out = append(out, c)
 		}
@@ -274,8 +306,8 @@ func (g *group) race(candidates []candidate, keep bool) bool {
 				start := 700 * time.Millisecond
 				if g.cdn && mixed {
 					// what was asked for gets its time
-					if start = 4 * time.Second; c.kind() == "bridge" {
-						start = 1500 * time.Millisecond
+					if start = 7 * time.Second; c.kind() == "bridge" {
+						start = 5 * time.Second
 					}
 				} else if c.kind() == "bridge" {
 					if start = bridgeHead; recent {
@@ -398,7 +430,9 @@ loop:
 		if g.fast {
 			g.memory.learn(best.server.ID, best.way(), best.mask)
 		}
+		g.rechecks = 0
 		go g.detect(best)
+		go g.weigh(best)
 		g.mu.Lock()
 		followers := slices.Clone(g.followers)
 		g.mu.Unlock()
@@ -489,7 +523,7 @@ func (g *group) state() linkState {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if a := g.cur.Load(); a != nil {
-		s = linkState{Server: a.server.ID, Kind: a.kind(), Ping: ms(a.ping), State: "on"}
+		s = linkState{Server: a.server.ID, Kind: a.way(), Ping: ms(a.ping), State: "on"}
 		v := a.session.Load()
 		s.Session, s.Owner = v != 0, v&sessionOwner != 0
 		s.Second = s.Session && g.secondOn && g.twin.Load() != twinOff && a.server.kinds("xray")

@@ -573,6 +573,7 @@ type memory struct {
 	mu      sync.Mutex
 	net     string
 	lessons map[string]map[string]Lesson
+	weights map[string]weight // network and way -> does it freeze
 }
 
 func (m *memory) lesson(server string) (Lesson, bool) {
