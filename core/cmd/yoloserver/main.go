@@ -6,6 +6,7 @@
 //	yoloserver add <name>      one more client, prints its link
 //	yoloserver bridge cdn <domain> [port]   a way through networks with a list; the CDN takes it from that port
 //	yoloserver bridge sni <site> [port]
+//	yoloserver ways [off]      WireGuard, Hysteria 2 and Shadowsocks next to the rest
 //	yoloserver door [close]    the server that goes with the app for everybody, prints its link
 //	yoloserver uninstall
 package main
@@ -86,6 +87,8 @@ func main() {
 		err = add(name)
 	case "bridge":
 		err = bridge(os.Args[2:])
+	case "ways":
+		err = ways(os.Args[2:])
 	case "door":
 		err = door(os.Args[2:])
 	case "upgrade":
@@ -259,6 +262,29 @@ func bridge(args []string) error {
 		return err
 	}
 	if err = save(c); err != nil {
+		return err
+	}
+	return exec.Command("systemctl", "restart", "yolovpn").Run()
+}
+
+func ways(args []string) error {
+	if len(args) > 1 || len(args) == 1 && args[0] != "off" {
+		return errors.New("ways or ways off")
+	}
+	c, err := load()
+	if err != nil {
+		return err
+	}
+	for _, kind := range server.Ways {
+		if len(args) == 1 {
+			delete(c.Bridges, kind)
+		} else if err := c.PutBridge(kind, "", 0); err != nil {
+			return err
+		} else {
+			fmt.Println(kind, c.Bridges[kind].Port)
+		}
+	}
+	if err := save(c); err != nil {
 		return err
 	}
 	return exec.Command("systemctl", "restart", "yolovpn").Run()

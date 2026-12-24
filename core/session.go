@@ -571,6 +571,7 @@ type memory struct {
 	mu      sync.Mutex
 	net     string
 	lessons map[string]map[string]Lesson
+	weights map[string]weight // network and way -> does it freeze
 }
 
 func (m *memory) lesson(server string) (Lesson, bool) {
@@ -631,6 +632,7 @@ var masks = []string{"chrome", "firefox", "safari", "edge"}
 // disguise changes how a link to a server of one's own looks. Only what the other side does not have to know is changed.
 func disguise(l LinkConf, mask int) LinkConf {
 	switch {
+	case l.Kind == "wg":
 	case l.AWG != nil:
 		c := *l.AWG
 		c.Params = maps.Clone(c.Params)
@@ -704,7 +706,8 @@ func ReadBlock(r io.Reader) ([]byte, error) {
 }
 
 // askBridges is the one request that guests may send too.
-const askBridges = `{"op":"bridges"}`
+// Versions up to 0.4.1 ask without "all" and get no more than they know.
+const askBridges = `{"op":"bridges","all":true}`
 
 // Bridges asks a server for its ways through networks with a list.
 func (e *Engine) Bridges(server string) string { return e.Guests(server, askBridges) }

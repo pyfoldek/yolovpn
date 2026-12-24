@@ -34,7 +34,7 @@ func TestLiveGuest(t *testing.T) {
 			}
 			return newAWG(c.server.Links[c.link].AWG, nil)
 		}
-		g := newGroup("live", conf, &memory{lessons: map[string]map[string]Lesson{}}, false, []candidate{{s, i}}, open, func() {})
+		g := newGroup("live", conf, &memory{lessons: map[string]map[string]Lesson{}}, []candidate{{s, i}}, open, func() {})
 		g.start()
 		ctx, cancel := context.WithTimeout(context.Background(), within)
 		defer cancel()
@@ -110,7 +110,7 @@ func TestLiveLink(t *testing.T) {
 		t.Run(l.Name, func(t *testing.T) {
 			t.Parallel()
 			open := func(c candidate, _ int) (Link, error) { return newXray(c.server.Links[c.link].Xray) }
-			g := newGroup("live", &Config{DNS: DNSConfig{Address: "193.33.167.81", Name: "dns.pyfold.org"}}, &memory{lessons: map[string]map[string]Lesson{}}, false, []candidate{{s, i}}, open, func() {})
+			g := newGroup("live", &Config{DNS: DNSConfig{Address: "193.33.167.81", Name: "dns.pyfold.org"}}, &memory{lessons: map[string]map[string]Lesson{}}, []candidate{{s, i}}, open, func() {})
 			g.start()
 			defer g.cancel()
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)

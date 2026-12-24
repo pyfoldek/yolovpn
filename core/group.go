@@ -22,7 +22,7 @@ type candidate struct {
 	link   int
 }
 
-func (c candidate) key() string  { return c.server.ID + "/" + c.server.Links[c.link].Kind }
+func (c candidate) key() string  { return c.server.ID + "/" + c.way() }
 func (c candidate) kind() string { return c.server.Links[c.link].Kind }
 
 // active is a link that works, and what came through it.
@@ -41,8 +41,7 @@ type group struct {
 	dns        DNSConfig
 	backup     *DNSConfig
 	memory     *memory
-	call       bool
-	stealth    bool
+	smart      bool
 	candidates []candidate
 	open       func(candidate, int) (Link, error)
 	changed    func()
@@ -67,18 +66,19 @@ type group struct {
 	secondBad  time.Time
 	noiseUntil atomic.Int64
 	noising    atomic.Bool
-	bridge     bool      // the user wants the bridge first
-	sni        bool      // and it is the one under the name of a site
-	bridged    time.Time // when the bridge was last in use, only for run and race
-	escaped    time.Time // when the others were last tried instead of it
-	pinged     time.Time // when its streams were last kept awake
+	frozen     chan struct{} // the link in use lets only a little through
+	silence    time.Duration // how long nothing may come before a connection counts as frozen
+	rechecks   int           // how often the usual ways were tried since the bridge was taken
+	bridged    time.Time     // when the bridge was last in use, only for run and race
+	escaped    time.Time     // when the others were last tried instead of it
+	pinged     time.Time     // when its streams were last kept awake
 	looked     atomic.Int64
 	listed     atomic.Bool  // the network lets only known sites through
 	tries      atomic.Int32 // every failure of Reality changes its mask
 }
 
-func newGroup(name string, c *Config, m *memory, stealth bool, cs []candidate, open func(candidate, int) (Link, error), changed func()) *group {
-	g := &group{name: name, dns: c.DNS, backup: c.Backup, memory: m, streams: map[*Stream]struct{}{}, again: make(chan struct{}, 1), stealth: stealth, call: c.Prefer == "call", bridge: c.Prefer == "bridge", sni: c.Bypass == "sni", candidates: cs, open: open, changed: changed,
+func newGroup(name string, c *Config, m *memory, cs []candidate, open func(candidate, int) (Link, error), changed func()) *group {
+	g := &group{name: name, dns: c.DNS, backup: c.Backup, memory: m, streams: map[*Stream]struct{}{}, again: make(chan struct{}, 1), frozen: make(chan struct{}, 1), silence: 6 * time.Second, smart: smart(c.Prefer), candidates: cs, open: open, changed: changed,
 		ready: make(chan struct{}), pings: map[string]int{}, suspect: make(chan struct{}, 1)}
 	g.ctx, g.cancel = context.WithCancel(context.Background())
 	return g
@@ -107,7 +107,7 @@ func (g *group) run() {
 	silent := 0
 	for g.ctx.Err() == nil {
 		if g.cur.Load() == nil {
-			if !g.race(g.candidates, false) {
+			if !g.race(g.usable(), false) {
 				select {
 				case <-time.After(backoff):
 				case <-g.suspect:
@@ -125,7 +125,13 @@ func (g *group) run() {
 		case <-g.suspect:
 			silent = 2
 		case <-g.again:
-			g.race(g.candidates, false)
+			g.race(g.usable(), false)
+			continue
+		case <-g.frozen:
+			// if nothing else works it is still better than nothing
+			if g.race(g.usable(), true) {
+				lastUp, lastDown, silent = 0, 0, 0
+			}
 			continue
 		case <-tick.C:
 			a := g.cur.Load()
@@ -136,8 +142,9 @@ func (g *group) run() {
 					g.ping()
 				}
 			}
-			if l := g.better(a.candidate); len(l) > 0 && time.Since(g.escaped) > bridgeAgain {
+			if l := g.better(a.candidate); len(l) > 0 && time.Since(g.escaped) > g.pause() {
 				g.escaped = time.Now()
+				g.rechecks++
 				if g.race(l, true) {
 					lastUp, lastDown, silent = 0, 0, 0
 					continue
@@ -155,7 +162,7 @@ func (g *group) run() {
 			silent = 0
 			a := g.cur.Load()
 			if _, err := g.probe(g.ctx, a, a.patience(3*time.Second)); err != nil && g.ctx.Err() == nil {
-				g.race(g.candidates, false)
+				g.race(g.usable(), false)
 			}
 		}
 	}
@@ -192,10 +199,10 @@ func (g *group) probe(ctx context.Context, l Link, limit time.Duration) (time.Du
 // learned moves to the way that is known to work in the network of now.
 func (g *group) learned() {
 	a := g.cur.Load()
-	if a == nil || g.stealth || g.call || g.bridge {
+	if a == nil || !g.smart {
 		return
 	}
-	if l, ok := g.memory.lesson(a.server.ID); ok && l.Kind != a.kind() {
+	if l, ok := g.memory.lesson(a.server.ID); ok && l.Kind != a.way() {
 		select {
 		case g.again <- struct{}{}:
 		default:
@@ -211,18 +218,22 @@ func (g *group) check() {
 	}
 }
 
-// wanted says whether the way is the bridge that the user has asked for.
-func (g *group) wanted(c candidate) bool {
-	return g.bridge && c.kind() == "bridge" && c.sni() == g.sni
+// pause is how long a bridge is used before the usual ways are tried again: the first time soon, as they may just
+// have been late.
+func (g *group) pause() time.Duration {
+	if g.rechecks == 0 {
+		return bridgeSoon
+	}
+	return bridgeAgain
 }
 
-// better are the ways to try again while this one is in use.
+// better are the ways to try again while this one is in use: a bridge is only for where nothing else works.
 func (g *group) better(now candidate) (out []candidate) {
-	if g.wanted(now) || !g.bridge && now.kind() != "bridge" {
+	if now.kind() != "bridge" {
 		return nil
 	}
-	for _, c := range g.candidates {
-		if g.wanted(c) || !g.bridge && c.kind() != "bridge" {
+	for _, c := range g.usable() {
+		if c.kind() != "bridge" {
 			out = append(out, c)
 		}
 	}
@@ -254,37 +265,23 @@ func (g *group) race(candidates []candidate, keep bool) bool {
 	results := make(chan result, len(candidates))
 	limit := make(chan struct{}, 8)
 	preferred := func(c candidate) bool {
-		if g.bridge {
-			return g.wanted(c)
+		if l, ok := g.memory.lesson(c.server.ID); ok && g.smart {
+			return c.way() == l.Kind
 		}
-		if g.call {
-			return c.kind() == "call"
-		}
-		if l, ok := g.memory.lesson(c.server.ID); ok && !g.stealth {
-			return c.kind() == l.Kind
-		}
-		if g.stealth {
-			return c.kind() == "xray"
-		}
-		return c.kind() == "awg"
+		return c.kind() == "awg" || c.kind() == "hy2"
 	}
 	mixed := slices.ContainsFunc(candidates, preferred)
 	for _, c := range candidates {
 		go func() {
 			// what is preferred gets a head start
-			if c.kind() == "bridge" && !g.bridge && len(candidates) > 1 || mixed && !preferred(c) {
+			if !preferred(c) && (mixed || c.kind() == "bridge" && len(candidates) > 1) {
 				start := 700 * time.Millisecond
-				if g.bridge {
-					// what was asked for gets its time
-					if start = 4 * time.Second; c.kind() == "bridge" {
-						start = 1500 * time.Millisecond
-					}
-				} else if c.kind() == "bridge" {
+				if c.kind() == "bridge" {
 					if start = bridgeHead; recent {
 						start = time.Second
 					}
-				} else if c.kind() == "call" {
-					// the last resort
+				} else if c.kind() == "call" || c.kind() == "wg" {
+					// the last resort: plain WireGuard is what every filter knows
 					start = 1800 * time.Millisecond
 				}
 				select {
@@ -300,7 +297,7 @@ func (g *group) race(candidates []candidate, keep bool) bool {
 				return
 			}
 			mask := int(g.tries.Load())
-			if l, ok := g.memory.lesson(c.server.ID); ok && l.Kind == c.kind() {
+			if l, ok := g.memory.lesson(c.server.ID); ok && l.Kind == c.way() {
 				mask += l.Mask
 			}
 			l, err := g.open(c, mask)
@@ -394,12 +391,16 @@ loop:
 	if best != nil {
 		g.tries.Store(0)
 		g.escaped = time.Now()
+		g.rechecks = 0
 		if best.kind() == "bridge" {
 			g.bridged = time.Now()
-		} else if !g.stealth && !g.call && !g.bridge {
-			g.memory.learn(best.server.ID, best.kind(), best.mask)
+		}
+		if g.smart {
+			// also that a bridge was needed here: the next time it does not have to wait
+			g.memory.learn(best.server.ID, best.way(), best.mask)
 		}
 		go g.detect(best)
+		go g.weigh(best)
 		g.mu.Lock()
 		followers := slices.Clone(g.followers)
 		g.mu.Unlock()
@@ -456,7 +457,15 @@ func (g *group) dialTCP(ctx context.Context, to netip.AddrPort) (net.Conn, *acti
 func (g *group) rebind() {
 	if a := g.cur.Load(); a != nil {
 		a.Rebind()
-		if a.kind() == "xray" || a.kind() == "bridge" {
+		if a.kind() == "hy2" {
+			// QUIC would go on with the socket of the old network
+			select {
+			case g.again <- struct{}{}:
+			default:
+			}
+			return
+		}
+		if a.kind() == "xray" || a.kind() == "ss" || a.kind() == "bridge" {
 			// its connections belong to the old network, a stream is faster in a new one
 			g.cut(a)
 		}

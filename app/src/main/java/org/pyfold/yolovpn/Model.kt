@@ -29,6 +29,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import org.pyfold.yolo.core.mobile.Installer
 import org.pyfold.yolo.core.mobile.Mobile
+import kotlinx.serialization.json.jsonPrimitive
 import org.pyfold.yolovpn.tunnel.Checkup
 import org.pyfold.yolovpn.tunnel.CoreState
 import org.pyfold.yolovpn.tunnel.Firewall
@@ -234,7 +235,7 @@ class Model(app: Application) : AndroidViewModel(app) {
     private fun accept(list: List<Server>) {
         change { s ->
             // what comes again takes the place of what was there, its name stays
-            val fresh = list.map { n -> s.servers.firstOrNull { it.id == n.id }?.let { o -> n.copy(name = o.name, links = n.links + if (n.has("bridge")) emptyList() else o.links.filter { it.isBridge() }) } ?: n }.distinctBy { it.id }
+            val fresh = list.map { n -> s.servers.firstOrNull { it.id == n.id }?.let { o -> n.copy(name = o.name, links = n.links + o.links.filter { l -> l.isTold() && !n.has(l["kind"]!!.jsonPrimitive.content) }) } ?: n }.distinctBy { it.id }
             // the server that came with the app makes way for one's own
             val all = s.servers.filter { o -> fresh.none { it.id == o.id } && o.id != hub.door?.id } + fresh
             s.copy(servers = all, rooms = s.rooms.map { r -> chain(r, all) })

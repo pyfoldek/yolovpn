@@ -2,6 +2,7 @@ package org.pyfold.yolovpn.tunnel
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
@@ -18,10 +19,9 @@ data class Settings(
     val block: List<String> = emptyList(),
     val allow: List<String> = emptyList(),
     val trackers: Boolean = true,
-    // was "prefer" up to 0.3.0, where the bypass did not exist: now it is what everybody starts with
-    @SerialName("way") val prefer: String = "bridge",
-    /** the way past the lists of allowed addresses: cdn or sni */
-    val bypass: String = "cdn",
+    // was "way" up to 0.4.1, where the bypass was the first choice: now everybody starts with the smart one
+    /** "smart", "fast" for never a bypass, or the only way to use, see [Way] */
+    @SerialName("mode") val prefer: String = "smart",
     /** Russian apps and sites go past the VPN */
     val russian: Boolean = true,
     val wall: Wall = Wall(),
@@ -49,6 +49,47 @@ data class Settings(
 data class Server(val id: String, val name: String, val links: List<JsonObject> = emptyList(), val source: String = "", val token: String = "") {
     fun kinds() = links.mapNotNull { it["kind"]?.jsonPrimitive?.content }
     fun has(kind: String) = kind in kinds()
+
+    /** What can be picked by hand. A server of one's own answers calls too, though no link says so. */
+    fun ways(): Set<String> = links.mapTo(HashSet()) { Way.of(it) }.apply { if (links.any(Way::own)) add("call") }
+}
+
+/** The ways to a server by the names that the core has for them. */
+object Way {
+    val all = listOf("awg", "wg", "hy2", "xray", "ss", "call", "cdn", "sni")
+
+    fun name(way: String) = when (way) {
+        "awg" -> "AmneziaWG"
+        "wg" -> "WireGuard"
+        "hy2" -> "Hysteria 2"
+        "xray" -> "Reality"
+        "ss" -> "Shadowsocks"
+        "call" -> "Под звонок"
+        "cdn" -> "Обход через Gcore"
+        "sni" -> "Обход SNI"
+        "s3" -> "Обход через хранилище"
+        else -> ""
+    }
+
+    fun of(link: JsonObject): String {
+        val kind = link["kind"]?.jsonPrimitive?.content.orEmpty()
+        val stream = (link["xray"] as? JsonObject)?.get("streamSettings") as? JsonObject
+        return when {
+            kind == "awg" && ((link["awg"] as? JsonObject)?.get("params") as? JsonObject).isNullOrEmpty() -> "wg"
+            kind != "bridge" -> kind
+            stream?.containsKey("xdriveSettings") == true -> "s3"
+            stream?.containsKey("realitySettings") == true -> "sni"
+            else -> "cdn"
+        }
+    }
+
+    fun bypass(way: String) = way == "cdn" || way == "sni" || way == "s3"
+
+    internal fun own(link: JsonObject): Boolean {
+        if (link["kind"]?.jsonPrimitive?.content != "awg") return false
+        val a = (link["awg"] as? JsonObject)?.get("addresses") as? JsonArray ?: return false
+        return a.any { it.jsonPrimitive.content.startsWith("10.77.0.") }
+    }
 }
 
 @Serializable

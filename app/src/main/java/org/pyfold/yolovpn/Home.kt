@@ -31,14 +31,6 @@ fun roomIcon(name: String) = when (name) {
     else -> D.drawable.ic_block
 }
 
-fun kindName(kind: String) = when (kind) {
-    "awg" -> "AmneziaWG"
-    "xray" -> "Reality"
-    "call" -> "Под звонок"
-    "bridge" -> "Обход"
-    else -> ""
-}
-
 @Composable
 fun HomeScreen(ui: Ui, onPower: () -> Unit, onSettings: () -> Unit, onTab: (Tab) -> Unit, onCheck: () -> Unit, onVpnSettings: () -> Unit, onPanic: () -> Unit = {}) {
     val c = MaterialTheme.colorScheme
@@ -88,7 +80,7 @@ fun HomeScreen(ui: Ui, onPower: () -> Unit, onSettings: () -> Unit, onTab: (Tab)
                     when {
                         t.panic -> "Паника: сеть только у выбранных приложений"
                         ui.settings.servers.isEmpty() -> "Добавь сервер, и можно включать"
-                        on && server != null -> server.name + " · " + kindName(link?.kind.orEmpty()) + " · " + link?.ping + " мс" + (if (link?.second == true) " · две сети" else "") + (if (t.core.spare) " · запасной DNS" else "") + (if (t.core.whitelist) " · здесь белые списки" else "")
+                        on && server != null -> server.name + " · " + Way.name(link?.kind.orEmpty()) + " · " + link?.ping + " мс" + (if (link?.second == true) " · две сети" else "") + (if (t.core.spare) " · запасной DNS" else "") + (if (t.core.whitelist) " · здесь белые списки" else "")
                         t.phase == Phase.PAUSED -> "Для этой сети задана пауза"
                         t.error.isNotEmpty() -> t.error
                         t.phase == Phase.SEARCH -> "Проверяю " + plural(ui.settings.servers.sumOf { it.links.size }, "путь", "пути", "путей")

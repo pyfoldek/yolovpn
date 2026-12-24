@@ -53,7 +53,7 @@ fun SettingsScreen(ui: Ui, back: () -> Unit, open: (String) -> Unit) {
 }
 
 object BuildConfigVersion {
-    const val name = "0.4.1"
+    const val name = "0.5.0"
 }
 
 @Composable
@@ -223,13 +223,18 @@ fun NetworkScreen(ui: Ui, change: ((Settings) -> Settings) -> Unit, back: () -> 
     var name by remember { mutableStateOf("") }
     Page("Сеть и сценарии", back) {
         item {
-            Group(title = "Какой путь пробовать первым") {
-                val bypass = s.prefer == "bridge"
-                Pick("Обход через Gcore", bypass && s.bypass == "cdn", "Для белых списков. На всех 1 ТБ в месяц", D.drawable.ic_route) { change { it.copy(prefer = "bridge", bypass = "cdn") } }
-                Pick("Обход SNI", bypass && s.bypass == "sni", "Притворяется сайтом из белого списка. Быстрее, но помогает не везде", D.drawable.ic_public) { change { it.copy(prefer = "bridge", bypass = "sni") } }
-                Pick("Сам решай", s.prefer == "auto", "Самый быстрый путь, а обход только когда остальное не работает", D.drawable.ic_tune) { change { it.copy(prefer = "auto") } }
-                Pick("Незаметный", s.prefer == "stealth", "Reality, для сетей с жёсткими блокировками", D.drawable.ic_visibility_off) { change { it.copy(prefer = "stealth") } }
-                Pick("Под звонок", s.prefer == "call", "Пакеты начинаются как у видеозвонка. Только со своим сервером, помогает не везде", D.drawable.ic_signal_cellular_alt) { change { it.copy(prefer = "call") } }
+            Group(title = "Как подключаться") {
+                Pick("Умный", s.prefer == "smart", "Идёт быстрым путём, а обход включает сам и только в тех сетях, где без него никак", D.drawable.ic_tune) { change { it.copy(prefer = "smart") } }
+                Pick("Только быстрый", s.prefer == "fast", "Обход выключен. В сетях с белыми списками не подключится", D.drawable.ic_bolt) { change { it.copy(prefer = "fast") } }
+            }
+        }
+        item {
+            val can = remember(s.servers) { s.servers.flatMapTo(HashSet()) { it.ways() } }
+            Group(title = "Или один протокол, без запасных") {
+                for (w in Way.all) {
+                    if (w in can || s.prefer == w) Pick(Way.name(w), s.prefer == w, wayText(w), wayIcon(w)) { change { it.copy(prefer = w) } }
+                    else Line(Way.name(w), text = "Твои серверы его пока не умеют", icon = wayIcon(w))
+                }
             }
         }
         item {
@@ -302,4 +307,24 @@ fun AboutScreen(outside: Outside, back: () -> Unit) {
             )
         }
     }
+}
+
+fun wayText(way: String) = when (way) {
+    "awg" -> "Быстрый, меняет вид пакетов"
+    "wg" -> "Обычный, без маскировки. Его легко узнать и заблокировать"
+    "hy2" -> "Быстрый даже в плохой сети, похож на шум"
+    "xray" -> "Стелс: выглядит как обычный сайт"
+    "ss" -> "Стелс: похож на шум"
+    "call" -> "Пакеты начинаются как у видеозвонка"
+    "cdn" -> "Для белых списков. На всех 1 ТБ в месяц"
+    "sni" -> "Притворяется сайтом из белого списка. Помогает не везде"
+    else -> "Для сетей с белыми списками"
+}
+
+fun wayIcon(way: String) = when {
+    way == "awg" || way == "wg" -> D.drawable.ic_bolt
+    way == "hy2" -> D.drawable.ic_speed
+    way == "call" -> D.drawable.ic_signal_cellular_alt
+    Way.bypass(way) -> D.drawable.ic_route
+    else -> D.drawable.ic_visibility_off
 }

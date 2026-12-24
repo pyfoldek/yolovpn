@@ -48,7 +48,6 @@ fun Settings.toCore(network: String = "", lessons: JsonObject? = null, panic: Bo
     put("allow", buildJsonArray { allow.forEach { add(it) } })
     put("trackers", trackers)
     put("prefer", prefer)
-    put("bypass", bypass)
     put("local", russian)
     put("twin", twin)
     if (spareDns) {

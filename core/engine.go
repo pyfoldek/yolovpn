@@ -148,7 +148,7 @@ func signature(cs []candidate, c *Config, extra string) string {
 	for _, k := range cs {
 		ls = append(ls, k.server.ID, k.server.Links[k.link])
 	}
-	b, _ := json.Marshal([]any{ls, c.DNS, c.Backup, c.Prefer, c.Bypass, extra})
+	b, _ := json.Marshal([]any{ls, c.DNS, c.Backup, c.Prefer, extra})
 	return string(b)
 }
 
@@ -156,6 +156,9 @@ func signature(cs []candidate, c *Config, extra string) string {
 func (e *Engine) Update(c *Config) {
 	e.updating.Lock()
 	defer e.updating.Unlock()
+	for i := range c.Servers {
+		fillKeys(&c.Servers[i])
+	}
 	withCall(c)
 	old := e.routes.Load()
 	r := &routes{conf: c, rooms: map[string]*room{}, groups: map[string]*group{}, apps: map[int]string{}, filter: newFilter(c), dns: newResolver(c.DNS, c.Backup)}
@@ -177,24 +180,18 @@ func (e *Engine) Update(c *Config) {
 		return g
 	}
 	plain := func(ids []string) *group {
-		cs := candidatesOf(c, ids, "")
+		cs := allowed(candidatesOf(c, ids, ""), c.Prefer)
 		if len(cs) == 0 {
 			return nil
 		}
 		sig := signature(cs, c, "")
 		return take(sig, func() *group {
-			return newGroup(sig, c, e.memory, c.Prefer == "stealth", cs, func(k candidate, mask int) (Link, error) {
+			return newGroup(sig, c, e.memory, cs, func(k candidate, mask int) (Link, error) {
 				l := k.server.Links[k.link]
 				if _, own := k.server.token(); own {
 					l = disguise(l, mask)
 				}
-				if l.Kind == "call" && l.AWG != nil {
-					return newAWG(l.AWG, func(context.Context) (net.PacketConn, error) { return dialCall() })
-				}
-				if l.Kind == "awg" && l.AWG != nil {
-					return newAWG(l.AWG, nil)
-				}
-				return newXray(l.Xray)
+				return openLink(l)
 			}, e.platform.Changed)
 		})
 	}
@@ -204,6 +201,9 @@ func (e *Engine) Update(c *Config) {
 		case RoomVPN:
 			if m.group = plain(conf.Servers); m.group == nil {
 				m.err = "нет серверов"
+				if len(candidatesOf(c, conf.Servers, "")) > 0 {
+					m.err = "у сервера нет выбранного протокола"
+				}
 			}
 		case RoomChain:
 			out := candidatesOf(c, []string{conf.Exit}, "awg")
@@ -217,7 +217,7 @@ func (e *Engine) Update(c *Config) {
 				entry := m.entry
 				sig := signature(out, c, "через "+entry.name)
 				m.group = take(sig, func() *group {
-					g := newGroup(sig, c, e.memory, false, out, func(k candidate, _ int) (Link, error) {
+					g := newGroup(sig, c, e.memory, out, func(k candidate, _ int) (Link, error) {
 						return newAWG(k.server.Links[k.link].AWG, func(ctx context.Context) (net.PacketConn, error) {
 							a, err := entry.wait(ctx)
 							if err != nil {

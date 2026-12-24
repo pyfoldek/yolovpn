@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -108,13 +109,17 @@ func checked(in []Server) ([]Server, error) {
 	var out []Server
 	var last error = errors.New("нет подходящих серверов")
 	for _, s := range in {
+		full := s
+		fillKeys(&full)
 		var links []LinkConf
-		for _, l := range s.Links {
+		for i, l := range s.Links {
 			var err error
 			switch {
 			case l.Kind == "awg" && l.AWG != nil:
 				_, err = l.AWG.uapi(l.AWG.Endpoint)
-			case (l.Kind == "xray" || l.Kind == "bridge") && len(l.Xray) > 0:
+			case l.Kind == "wg" && l.AWG != nil:
+				_, err = full.Links[i].AWG.uapi(l.AWG.Endpoint)
+			case slices.Contains([]string{"xray", "bridge", "hy2", "ss"}, l.Kind) && len(l.Xray) > 0:
 				var x *xrayLink
 				if x, err = newXray(l.Xray); err == nil {
 					x.Close()
@@ -252,6 +257,7 @@ func importLink(link string) (*Server, error) {
 	}
 	var o obj
 	var name, host string
+	kind := "xray"
 	var err error
 	if scheme == "vmess" {
 		o, name, host, err = vmess(link)
@@ -305,6 +311,10 @@ func importLink(link string) (*Server, error) {
 				user, password, _ = strings.Cut(string(b), ":")
 			}
 			o = obj{"protocol": "shadowsocks", "settings": obj{"address": host, "port": port, "method": user, "password": password}}
+			kind = "ss"
+		case "hysteria2", "hy2":
+			o, err = hysteria(u, q, host, port)
+			kind = "hy2"
 		default:
 			return nil, fmt.Errorf("ссылки %s:// не поддерживаются", scheme)
 		}
@@ -319,11 +329,50 @@ func importLink(link string) (*Server, error) {
 	if name == "" {
 		name = host
 	}
-	return &Server{ID: newID(string(raw)), Name: name, Links: []LinkConf{{Kind: "xray", Name: title(o), Xray: raw}}}, nil
+	return &Server{ID: newID(string(raw)), Name: name, Links: []LinkConf{{Kind: kind, Name: title(o), Xray: raw}}}, nil
+}
+
+func hysteria(u *url.URL, q url.Values, host string, port int) (obj, error) {
+	auth := u.User.Username()
+	if p, ok := u.User.Password(); ok {
+		auth += ":" + p
+	}
+	pin := strings.ToLower(strings.ReplaceAll(q.Get("pinSHA256"), ":", ""))
+	if q.Get("insecure") == "1" && pin == "" {
+		return nil, errors.New("ссылка отключает проверку сертификата, такой сервер небезопасен")
+	}
+	password := ""
+	switch q.Get("obfs") {
+	case "", "none":
+	case "salamander":
+		password = q.Get("obfs-password")
+	default:
+		return nil, errors.New("маскировка " + q.Get("obfs") + " не поддерживается")
+	}
+	return Hysteria(host, port, auth, or(q.Get("sni"), host), pin, password), nil
+}
+
+// Hysteria is an outbound of Hysteria 2. pin is the SHA-256 of a certificate that nobody else has signed, password
+// that of the mask, both may be empty.
+func Hysteria(host string, port int, auth, name, pin, password string) map[string]any {
+	t := obj{"serverName": name, "alpn": []string{"h3"}}
+	if pin != "" {
+		t["pinnedPeerCertSha256"] = pin
+	}
+	s := obj{"network": "hysteria", "security": "tls", "tlsSettings": t, "hysteriaSettings": obj{"version": 2, "auth": auth}}
+	if password != "" {
+		s["finalmask"] = Salamander(password)
+	}
+	return obj{"protocol": "hysteria", "settings": obj{"version": 2, "address": host, "port": port}, "streamSettings": s}
+}
+
+// Salamander makes the packets of QUIC look like nothing at all.
+func Salamander(password string) map[string]any {
+	return obj{"udp": []any{obj{"type": "salamander", "settings": obj{"password": password}}}}
 }
 
 func title(o obj) string {
-	names := map[string]string{"vless": "VLESS", "trojan": "Trojan", "vmess": "VMess", "shadowsocks": "Shadowsocks"}
+	names := map[string]string{"vless": "VLESS", "trojan": "Trojan", "vmess": "VMess", "shadowsocks": "Shadowsocks", "hysteria": "Hysteria 2"}
 	n := names[o["protocol"].(string)]
 	if s, ok := o["streamSettings"].(obj); ok && s["security"] == "reality" {
 		n += " Reality"

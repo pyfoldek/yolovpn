@@ -37,9 +37,20 @@ class CoreConfigTest {
     }
 
     @Test
-    fun everybodyStartsWithTheBypass() {
-        val s = json.decodeFromString<Settings>("""{"prefer":"auto"}""")
-        assertEquals("bridge", s.prefer)
-        assertEquals("cdn", s.bypass)
+    fun everybodyStartsWithTheSmartChoice() {
+        val s = json.decodeFromString<Settings>("""{"way":"bridge","bypass":"sni"}""")
+        assertEquals("smart", s.prefer)
+        assertEquals("smart", json.parseToJsonElement(s.toCore { null }).jsonObject["prefer"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun waysOfAServer() {
+        val s = json.decodeFromString<Server>(
+            """{"id":"a","name":"A","links":[{"kind":"awg","awg":{"addresses":["10.77.0.2/32"],"params":{"jc":"4"}}},{"kind":"xray","xray":{}},{"kind":"wg","awg":{}},
+            {"kind":"bridge","xray":{"streamSettings":{"xhttpSettings":{}}}},{"kind":"bridge","xray":{"streamSettings":{"realitySettings":{}}}}]}""",
+        )
+        assertEquals(setOf("awg", "xray", "wg", "cdn", "sni", "call"), s.ways())
+        val file = json.decodeFromString<Server>("""{"id":"b","name":"B","links":[{"kind":"awg","awg":{"addresses":["10.8.0.2/32"]}}]}""")
+        assertEquals(setOf("wg"), file.ways())
     }
 }

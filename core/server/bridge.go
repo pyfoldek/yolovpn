@@ -25,8 +25,9 @@ import (
 // Bridge is a way in for networks with a list: over a storage of files, over a CDN, or straight and under the name of
 // a site that is on the list. A storage and a CDN see what they carry, so VLESS encrypts it on its own.
 // Guests don't get the storage: its key goes with the link.
+// The other protocols of the server, see ways.go, are kept in the same way.
 type Bridge struct {
-	Kind string `json:"kind"` // s3 | cdn | sni
+	Kind string `json:"kind"` // s3 | cdn | sni, or wg | hy2 | ss
 	UUID string `json:"uuid"` // of the server itself, for trying it out
 	// Key and Pass are the two halves of the encryption, Pass is for the phone
 	Key  string `json:"key"`
@@ -44,6 +45,7 @@ type Bridge struct {
 	Port int    `json:"port,omitempty"` // where the CDN or the phone comes for it
 	Path string `json:"path,omitempty"` // for the site it is the short ID
 	Get  bool   `json:"get,omitempty"`  // the CDN passes nothing but GET
+	Cert string `json:"cert,omitempty"` // of Hysteria
 }
 
 func word(n int) string {
@@ -168,6 +170,9 @@ func (b *Bridge) place() (string, int) {
 
 // Link is what a client with this UUID gets. address is that of the server.
 func (b *Bridge) Link(address, id string) core.LinkConf {
+	if b.extra() {
+		return b.wayLink(address, id)
+	}
 	name := "Хранилище"
 	host, port := b.place()
 	set := map[string]any{"id": id, "encryption": "mlkem768x25519plus.native.0rtt." + b.Pass}
@@ -189,7 +194,12 @@ func (b *Bridge) flow() string {
 	return ""
 }
 
-func (b *Bridge) lets(k *Client) bool { return k.Open() && k.UUID != "" && (b.Kind != "s3" || k.Owner) }
+// fits: the storage is for the owner, and the keys of WireGuard are for one phone at a time.
+func (b *Bridge) fits(k *Client) bool {
+	return k.UUID != "" && (b.Kind != "s3" || k.Owner) && (b.Kind != "wg" || !k.Door)
+}
+
+func (b *Bridge) lets(k *Client) bool { return k.Open() && b.fits(k) }
 
 // start runs the server's end. A bridge has an Xray of its own, so nothing else has to stop for it.
 func (b *Bridge) start(listen string, closed []string, clients []Client) (*xcore.Instance, error) {
@@ -205,18 +215,23 @@ func (b *Bridge) start(listen string, closed []string, clients []Client) (*xcore
 	if b.Kind != "sni" {
 		decryption = "mlkem768x25519plus.native.600s." + b.Key
 	}
+	in := map[string]any{"protocol": "vless", "streamSettings": b.stream(false)}
 	users := []any{map[string]any{"id": b.UUID, "flow": b.flow()}}
 	for _, k := range clients {
 		if b.lets(&k) {
 			users = append(users, map[string]any{"id": k.UUID, "flow": b.flow(), "email": k.Address})
 		}
 	}
+	in["settings"] = map[string]any{"clients": users, "decryption": decryption}
+	if b.extra() {
+		in = b.inbound(clients)
+	}
+	in["tag"], in["listen"], in["port"] = inboundTag, listen, port
 	return startXray(must(map[string]any{
-		"log":    map[string]any{"loglevel": "none", "access": "none"},
-		"stats":  map[string]any{},
-		"policy": map[string]any{"levels": map[string]any{"0": map[string]any{"statsUserUplink": true, "statsUserDownlink": true}}},
-		"inbounds": []any{map[string]any{"tag": inboundTag, "listen": listen, "port": port, "protocol": "vless",
-			"settings": map[string]any{"clients": users, "decryption": decryption}, "streamSettings": b.stream(false)}},
+		"log":       map[string]any{"loglevel": "none", "access": "none"},
+		"stats":     map[string]any{},
+		"policy":    map[string]any{"levels": map[string]any{"0": map[string]any{"statsUserUplink": true, "statsUserDownlink": true}}},
+		"inbounds":  []any{in},
 		"outbounds": []any{map[string]any{"protocol": "freedom", "settings": freedom(closed)}},
 	}))
 }
@@ -287,6 +302,8 @@ func (c *Config) bridge(q bridgeRequest, listen string) (*Bridge, error) {
 	case "s3":
 		return b, b.store(q.Address, q.Access, q.Secret)
 	case "cdn", "sni":
+	case "wg", "hy2", "ss":
+		return b, b.prepare(c.Bridges[q.Kind], listen, q.Port)
 	default:
 		return nil, errors.New("неизвестный мост")
 	}

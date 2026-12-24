@@ -105,7 +105,7 @@ func TestLive(t *testing.T) {
 	conf := &Config{DNS: DNSConfig{Address: "9.9.9.9", Name: "dns.quad9.net"}}
 	open := func(c candidate, _ int) (Link, error) { return newXray(c.server.Links[c.link].Xray) }
 	start := func(cs []candidate) (*group, *active) {
-		g := newGroup("live", conf, &memory{lessons: map[string]map[string]Lesson{}}, false, cs, open, func() {})
+		g := newGroup("live", conf, &memory{lessons: map[string]map[string]Lesson{}}, cs, open, func() {})
 		g.start()
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 		defer cancel()

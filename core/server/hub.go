@@ -25,6 +25,7 @@ import (
 	xcore "github.com/xtls/xray-core/core"
 	"github.com/xtls/xray-core/proxy"
 	"github.com/xtls/xray-core/proxy/vless"
+	"google.golang.org/protobuf/proto"
 	"yolovpn/core"
 )
 
@@ -462,7 +463,10 @@ type GuestInfo struct {
 
 // request answers a client. All that a guest may ask for are its own bridges.
 func (h *Hub) request(who string, owner bool, b []byte) []byte {
-	var q struct{ Op string }
+	var q struct {
+		Op  string
+		All bool
+	}
 	if json.Unmarshal(b, &q) == nil && q.Op == "bridges" {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -470,6 +474,10 @@ func (h *Hub) request(who string, owner bool, b []byte) []byte {
 		for i := range h.conf.Clients {
 			if k := &h.conf.Clients[i]; k.Address == who {
 				l = h.conf.links(k)
+				if !q.All {
+					// an app that does not know the other protocols
+					l = slices.DeleteFunc(l, func(l core.LinkConf) bool { return l.Kind != "bridge" })
+				}
 			}
 		}
 		return must(map[string]any{"bridges": l})
@@ -578,24 +586,24 @@ func (h *Hub) remove(id string) error {
 	return h.save()
 }
 
-// users are the lists of all the Xrays that let clients in, with the flow that each of them wants.
-func (h *Hub) users(k *Client) map[proxy.UserManager]string {
-	out := map[proxy.UserManager]string{}
-	add := func(i *xcore.Instance, flow string) {
+// users are the lists of all the Xrays that let clients in, with what the client is to each of them.
+func (h *Hub) users(k *Client) map[proxy.UserManager]proto.Message {
+	out := map[proxy.UserManager]proto.Message{}
+	add := func(i *xcore.Instance, account proto.Message) {
 		x, err := i.Inbound.GetHandler(context.Background(), inboundTag)
 		if err != nil {
 			return
 		}
 		if u, ok := x.Proxy.(proxy.UserManager); ok {
-			out[u] = flow
+			out[u] = account
 		}
 	}
 	if h.Xray != nil {
-		add(h.Xray, "xtls-rprx-vision")
+		add(h.Xray, &vless.Account{Id: k.UUID, Flow: "xtls-rprx-vision"})
 	}
 	for kind, x := range h.bridges {
-		if b := h.conf.Bridges[kind]; b != nil && (kind != "s3" || k.Owner) {
-			add(x, b.flow())
+		if b := h.conf.Bridges[kind]; b != nil && b.fits(k) {
+			add(x, b.account(k))
 		}
 	}
 	return out
@@ -606,8 +614,8 @@ func (h *Hub) admit(k *Client) error {
 	if err := h.dev.IpcSet(k.peer()); err != nil {
 		return err
 	}
-	for u, flow := range h.users(k) {
-		m, err := (&protocol.User{Email: k.Address, Account: serial.ToTypedMessage(&vless.Account{Id: k.UUID, Flow: flow})}).ToMemoryUser()
+	for u, account := range h.users(k) {
+		m, err := (&protocol.User{Email: k.Address, Account: serial.ToTypedMessage(account)}).ToMemoryUser()
 		if err != nil {
 			return err
 		}

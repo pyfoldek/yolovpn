@@ -416,7 +416,7 @@ class TunnelService : VpnService(), Platform {
         val text = if (s.panic) "Паника: сеть отрезана" else when (s.phase) {
             Phase.ON -> if (settings.hideNotification) "Защищено" else {
                 val name = settings.servers.firstOrNull { it.id == link?.server }?.name.orEmpty()
-                "$name · ${when (link?.kind) { "awg" -> "AmneziaWG"; "call" -> "Под звонок"; "bridge" -> "Обход"; else -> "Xray" }}"
+                "$name · ${Way.name(link?.kind.orEmpty())}"
             }
             Phase.PAUSED -> "На паузе в этой сети"
             Phase.FAIL -> "Нет маршрута, трафик VPN остановлен"

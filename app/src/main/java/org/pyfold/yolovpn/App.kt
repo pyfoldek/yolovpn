@@ -40,7 +40,8 @@ class App : Application() {
     val hub by lazy { Hub(this) }
 }
 
-fun JsonObject.isBridge() = this["kind"]?.jsonPrimitive?.content == "bridge"
+/** What a server of one's own tells about itself, and may change. */
+fun JsonObject.isTold() = this["kind"]?.jsonPrimitive?.content in setOf("bridge", "wg", "hy2", "ss")
 
 val Context.hub get() = (applicationContext as App).hub
 
@@ -129,7 +130,7 @@ class Hub(private val context: Context) {
                 val got = runCatching { json.parseToJsonElement(t!!.bridges(l.server)).jsonObject["bridges"]!!.jsonArray.map { it.jsonObject } }.getOrNull()
                 main.launch {
                     if (got == null) asked.remove(l.server) else change { x ->
-                        x.copy(servers = x.servers.map { v -> if (v.id == l.server) v.copy(links = v.links.filter { !it.isBridge() } + got) else v })
+                        x.copy(servers = x.servers.map { v -> if (v.id == l.server) v.copy(links = v.links.filter { !it.isTold() } + got) else v })
                     }
                 }
             }
