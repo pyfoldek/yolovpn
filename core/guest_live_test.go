@@ -158,7 +158,7 @@ func TestLiveWays(t *testing.T) {
 	s := &l[0]
 	i := slices.IndexFunc(s.Links, func(l LinkConf) bool { return l.Kind == "xray" })
 	open := func(c candidate, _ int) (Link, error) { return openLink(c.server.Links[c.link]) }
-	group := func(s *Server, i int) *group {
+	start := func(s *Server, i int) *group {
 		g := newGroup("live", &Config{DNS: DNSConfig{Address: "193.33.167.81", Name: "dns.pyfold.org"}}, &memory{lessons: map[string]map[string]Lesson{}}, []candidate{{s, i}}, open, func() {})
 		g.start()
 		return g
@@ -179,7 +179,7 @@ func TestLiveWays(t *testing.T) {
 		}
 		t.Fatal("no session")
 	}
-	g := group(s, i)
+	g := start(s, i)
 	defer g.cancel()
 	wait(t, g)
 	out, err := g.admin(s.ID, askBridges)
@@ -200,7 +200,7 @@ func TestLiveWays(t *testing.T) {
 			t.Parallel()
 			own := *all
 			own.ID += own.Links[i].way()
-			g := group(&own, i)
+			g := start(&own, i)
 			t.Cleanup(g.cancel)
 			wait(t, g)
 		})
