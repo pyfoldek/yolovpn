@@ -211,6 +211,7 @@ private fun RoomCard(ui: Ui, r: Room, apps: List<AppInfo>, onClick: () -> Unit) 
     val home = r.id == ui.settings.home
     val live = ui.tunnel.core.rooms[r.id]
     Tile(Modifier.fillMaxWidth(), if (home) c.secondaryContainer else c.surfaceContainer, onClick = onClick) {
+                        val c = MaterialTheme.colorScheme
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Badge(roomIcon(r.icon), size = 52.dp)
             Column(Modifier.weight(1f)) {

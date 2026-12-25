@@ -96,6 +96,7 @@ fun ServerList(ui: Ui, onAdd: () -> Unit, onOpen: (String) -> Unit, onRefresh: (
             val s = ui.settings.servers[i]
             val on = s.id in active
             Tile(Modifier.fillMaxWidth().animateItem(), if (on) c.secondaryContainer else c.surfaceContainer, onClick = { onOpen(s.id) }) {
+                        val c = MaterialTheme.colorScheme
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Badge(D.drawable.ic_dns, size = 52.dp, color = if (on) c.primary else c.primaryContainer, ink = if (on) c.onPrimary else c.onPrimaryContainer)
                     Column(Modifier.weight(1f)) {

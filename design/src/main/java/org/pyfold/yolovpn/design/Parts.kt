@@ -1,5 +1,7 @@
 package org.pyfold.yolovpn.design
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.material3.LocalContentColor
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -269,7 +271,17 @@ fun Tile(
     } else {
         modifier.slab(shape, color)
     }
-    Column(m.padding(padding), content = content)
+    Readable(color) { Column(m.padding(padding), content = content) }
+}
+
+/** On a bright paint in the dark every word is black, also the quiet ones. */
+@Composable
+fun Readable(back: Color, content: @Composable () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    if (Design.material || back.alpha < 0.6f || back.luminance() <= 0.36f || c.onSurface.luminance() < 0.36f) return content()
+    MaterialTheme(colorScheme = c.copy(onSurface = Ink, onBackground = Ink, onSurfaceVariant = Ink.copy(alpha = 0.72f), primary = Ink, onPrimary = Color.White)) {
+        CompositionLocalProvider(LocalContentColor provides Ink, content = content)
+    }
 }
 
 @Composable

@@ -169,6 +169,7 @@ private fun RoomTiles(ui: Ui, onOpen: () -> Unit) {
                 for (r in pair) {
                     val home = r.id == ui.settings.home
                     Tile(Modifier.weight(1f), if (home) c.secondaryContainer else c.surfaceContainer, onClick = onOpen) {
+                        val c = MaterialTheme.colorScheme
                         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                             Badge(roomIcon(r.icon))
                             AppStack(ui.settings.apps.filterValues { it == r.id }.keys.take(3).toList())
