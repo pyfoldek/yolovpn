@@ -101,7 +101,12 @@ class ScreensTest {
     @Test fun homeOn() = shoot("1-home-on", tab = Tab.HOME) { Home(ui) }
     @Test fun homeOff() = shoot("2-home-off", tab = Tab.HOME) { Home(ui.copy(tunnel = TunnelState(), speed = Speed())) }
     @Test fun homeLight() = shoot("3-home-light", Look(seed = 0xFF00897B.toInt(), figure = "clover"), false, Tab.HOME) { Home(ui.copy(settings = ui.settings.copy(look = Look(figure = "clover")))) }
-    private fun calm(f: () -> Unit) { org.pyfold.yolovpn.design.Design.material = true; try { f() } finally { org.pyfold.yolovpn.design.Design.material = false } }
+    private fun calm(f: () -> Unit) {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        org.pyfold.yolovpn.design.Design.choose(app, true)
+        try { f() } finally { org.pyfold.yolovpn.design.Design.choose(app, false) }
+    }
+
     @Test fun homeCalm() = calm { shoot("12-home-material", tab = Tab.HOME) { Home(ui) } }
     @Test fun homeCalmLight() = calm { shoot("13-home-material-light", dark = false, tab = Tab.HOME) { Home(ui) } }
     @Test fun lookCalm() = calm { shoot("14-look-material") { LookScreen(ui.settings, {}, outside, {}) } }
