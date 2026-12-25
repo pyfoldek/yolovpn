@@ -101,6 +101,11 @@ class ScreensTest {
     @Test fun homeOn() = shoot("1-home-on", tab = Tab.HOME) { Home(ui) }
     @Test fun homeOff() = shoot("2-home-off", tab = Tab.HOME) { Home(ui.copy(tunnel = TunnelState(), speed = Speed())) }
     @Test fun homeLight() = shoot("3-home-light", Look(seed = 0xFF00897B.toInt(), figure = "clover"), false, Tab.HOME) { Home(ui.copy(settings = ui.settings.copy(look = Look(figure = "clover")))) }
+    private fun calm(f: () -> Unit) { org.pyfold.yolovpn.design.Design.material = true; try { f() } finally { org.pyfold.yolovpn.design.Design.material = false } }
+    @Test fun homeCalm() = calm { shoot("12-home-material", tab = Tab.HOME) { Home(ui) } }
+    @Test fun homeCalmLight() = calm { shoot("13-home-material-light", dark = false, tab = Tab.HOME) { Home(ui) } }
+    @Test fun lookCalm() = calm { shoot("14-look-material") { LookScreen(ui.settings, {}, outside, {}) } }
+    @Test fun roomsCalm() = calm { shoot("15-rooms-material", dark = false, tab = Tab.ROOMS) { RoomsScreen(ui, { _, _ -> }) {} } }
     @Test fun rooms() = shoot("4-rooms", tab = Tab.ROOMS) { RoomsScreen(ui, { _, _ -> }) {} }
     @Test fun xray() = shoot("5-xray", tab = Tab.XRAY) { XrayScreen(ui, {}) { _, _ -> } }
     @Test fun servers() = shoot("6-servers", tab = Tab.SERVERS) { ServerList(ui, {}, {}, {}) }
