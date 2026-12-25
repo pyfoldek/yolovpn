@@ -1,5 +1,6 @@
 package org.pyfold.yolovpn
 
+import org.pyfold.yolovpn.design.slab
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -47,7 +48,7 @@ fun AppIcon(name: String, modifier: Modifier = Modifier, size: Dp = 44.dp) {
     if (i != null) {
         Image(i, null, modifier.size(size).clip(shape))
     } else {
-        Box(modifier.size(size).clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHighest))
+        Box(modifier.size(size).slab(shape, MaterialTheme.colorScheme.surfaceContainerHighest))
     }
 }
 
@@ -92,7 +93,7 @@ fun RoomsScreen(ui: Ui, onMove: (String, String?) -> Unit, onRoom: (Room) -> Uni
                 Row(
                     Modifier.fillMaxWidth().animateItem()
                         .onGloballyPositioned { origin = it.positionInRoot() }
-                        .clip(LocalForm.current.shape(24)).background(MaterialTheme.colorScheme.surfaceContainer)
+                        .slab(LocalForm.current.shape(24), MaterialTheme.colorScheme.surfaceContainer)
                         .pointerInput(a.name) {
                             detectDragGesturesAfterLongPress(
                                 onDragStart = {
@@ -125,7 +126,7 @@ fun RoomsScreen(ui: Ui, onMove: (String, String?) -> Unit, onRoom: (Room) -> Uni
                     if (now != null) {
                         val mine = a.name in s.apps
                         Row(
-                            Modifier.clip(CircleShape).background(if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest).padding(start = 9.dp, end = 13.dp, top = 6.dp, bottom = 6.dp),
+                            Modifier.slab(CircleShape, if (mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest).padding(start = 9.dp, end = 13.dp, top = 6.dp, bottom = 6.dp),
                             Arrangement.spacedBy(5.dp), Alignment.CenterVertically,
                         ) {
                             val ink = if (mine) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
@@ -196,7 +197,7 @@ private fun Door(r: Room, over: Boolean, modifier: Modifier) {
         modifier.graphicsLayer {
             scaleX = scale
             scaleY = scale
-        }.clip(LocalForm.current.shape(if (over) 40 else 26)).background(back).height(92.dp).padding(horizontal = 18.dp),
+        }.slab(LocalForm.current.shape(if (over) 40 else 26), back).height(92.dp).padding(horizontal = 18.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
     ) {
         Glyph(roomIcon(r.icon), tint = ink, size = 30.dp)

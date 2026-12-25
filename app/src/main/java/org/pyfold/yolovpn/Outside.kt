@@ -1,5 +1,6 @@
 package org.pyfold.yolovpn
 
+import org.pyfold.yolovpn.design.Design
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -107,6 +108,7 @@ class Widget : AppWidgetProvider() {
             val manager = AppWidgetManager.getInstance(context) ?: return
             val ids = manager.getAppWidgetIds(ComponentName(context, Widget::class.java))
             if (ids.isEmpty()) return
+            Design.load(context)
             val look = context.hub.settings.value.look
             val dark = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
             val c = scheme(Color(look.seed), dark, false)

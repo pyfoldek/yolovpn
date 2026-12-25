@@ -1,5 +1,6 @@
 package org.pyfold.yolovpn
 
+import org.pyfold.yolovpn.design.DesignGroup
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -53,7 +54,7 @@ fun SettingsScreen(ui: Ui, back: () -> Unit, open: (String) -> Unit) {
 }
 
 object BuildConfigVersion {
-    const val name = "0.5.3"
+    const val name = "0.7.0"
 }
 
 @Composable
@@ -62,6 +63,7 @@ fun LookScreen(s: Settings, change: ((Settings) -> Settings) -> Unit, outside: O
     val c = MaterialTheme.colorScheme
     fun set(f: (Look) -> Look) = change { it.copy(look = f(it.look)) }
     Page("Вид", back) {
+        item { DesignGroup() }
         item {
             Group(title = "Цвет") {
                 Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(12.dp)) {

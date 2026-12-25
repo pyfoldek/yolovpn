@@ -4,7 +4,6 @@ import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -35,9 +34,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.background
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
@@ -50,6 +62,43 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/** A flat piece of [color] with a black line around it: what everything here is made of. */
+fun Modifier.slab(shape: Shape, color: Color): Modifier = clip(shape).background(color).let { if (color.alpha < 0.1f) it else it.outlined(shape) }
+
+/** The line alone. */
+fun Modifier.outlined(shape: Shape): Modifier = this then LineElement(shape)
+
+private data class LineElement(val shape: Shape) : ModifierNodeElement<LineNode>() {
+    override fun create() = LineNode(shape)
+    override fun update(node: LineNode) {
+        node.shape = shape
+        node.invalidateDraw()
+    }
+    override fun InspectorInfo.inspectableProperties() { name = "outlined" }
+}
+
+private class LineNode(var shape: Shape) : Modifier.Node(), DrawModifierNode, CompositionLocalConsumerModifierNode {
+    override fun ContentDrawScope.draw() {
+        drawContent()
+        if (Design.material) return
+        // small things get a thinner line, or nothing would be left of them
+        val w = minOf(2.dp.toPx(), size.minDimension * 0.1f)
+        if (w <= 0f) return
+        val o = shape.createOutline(size, layoutDirection, this)
+        // half of the stroke is outside, so the outer half is cut off
+        val p = Path().apply { addOutline(o) }
+        clipPath(p) { drawPath(p, currentValueOf(LocalLine), style = Stroke(w * 2)) }
+    }
+}
+
+/** The black bar at the bottom of the apps. */
+object DockPaint {
+    val back get() = Design.pick(Color(0xFF1C1C1C)) { surfaceContainerHigh }
+    val rest get() = Design.pick(Color(0xFF4B4B4B)) { surfaceContainerHigh }
+    val chosen get() = Design.pick(Color.White) { primary }
+    fun ink(on: Boolean) = Design.pick(if (on) Ink else Color.White) { if (on) onPrimary else onSurfaceVariant }
+}
 
 /** Gives way under the finger and springs back, also when it is let go halfway. */
 fun Modifier.springy(source: MutableInteractionSource, depth: Float = 0.96f): Modifier = composed {
@@ -71,25 +120,25 @@ fun Glyph(@DrawableRes id: Int, modifier: Modifier = Modifier, tint: Color = Mat
 fun Badge(
     @DrawableRes id: Int,
     modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.primaryContainer,
-    ink: Color = MaterialTheme.colorScheme.onPrimaryContainer,
+    color: Color = Design.pick(Paint.of(id)) { primaryContainer },
+    ink: Color = inkOn(color, MaterialTheme.colorScheme.onPrimaryContainer),
     size: Dp = 44.dp,
 ) {
-    Box(modifier.size(size).clip(LocalForm.current.shape((size.value * 0.32f).toInt())).background(color), Alignment.Center) {
+    Box(modifier.size(size).slab(LocalForm.current.shape((size.value * if (Design.material) 0.32f else 0.5f).toInt()), color), Alignment.Center) {
         Glyph(id, tint = ink, size = size * 0.55f)
     }
 }
 
 /** The round floating button in the corners of a screen. */
 @Composable
-fun RoundButton(@DrawableRes id: Int, label: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.surfaceContainerHigh, onClick: () -> Unit) {
+fun RoundButton(@DrawableRes id: Int, label: String, modifier: Modifier = Modifier, color: Color = Design.pick(Paint.of(id)) { surfaceContainerHigh }, onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     Box(
-        modifier.springy(source, 0.88f).size(52.dp).clip(CircleShape).background(color)
+        modifier.springy(source, 0.88f).size(52.dp).slab(CircleShape, color)
             .clickable(source, null, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = label },
         Alignment.Center,
-    ) { Glyph(id, size = 26.dp) }
+    ) { Glyph(id, tint = inkOn(if (color.alpha < 0.6f) Color.White else color, MaterialTheme.colorScheme.onSurface), size = 26.dp) }
 }
 
 /** Rows that belong together on one large card. */
@@ -101,12 +150,12 @@ fun Group(modifier: Modifier = Modifier, title: String? = null, content: @Compos
             Text(
                 title,
                 Modifier.padding(start = 20.dp, bottom = 8.dp, top = 4.dp).semantics { heading() },
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.let { if (Design.material) it.primary else it.onBackground },
                 style = MaterialTheme.typography.titleSmall,
             )
         }
         Column(
-            Modifier.fillMaxWidth().clip(form.shape(28)).background(MaterialTheme.colorScheme.surfaceContainer).padding(vertical = form.space(6)),
+            Modifier.fillMaxWidth().slab(form.shape(28), MaterialTheme.colorScheme.surfaceContainer).padding(vertical = form.space(6)),
             content = content,
         )
     }
@@ -149,32 +198,33 @@ fun Toggle(title: String, on: Boolean, text: String? = null, @DrawableRes icon: 
 
 /** The switch of Material 3 with a thumb that moves on a spring. */
 @Composable
-private fun Knob(on: Boolean) {
+fun Knob(on: Boolean) {
     val c = MaterialTheme.colorScheme
     val x by animateDpAsState(if (on) 24.dp else 6.dp, Motion.move(), label = "x")
     val size by animateDpAsState(if (on) 26.dp else 20.dp, Motion.move(), label = "size")
-    val track by animateColorAsState(if (on) c.primary else c.surfaceContainerHighest, Motion.fade(), label = "track")
-    val thumb by animateColorAsState(if (on) c.onPrimary else c.outline, Motion.fade(), label = "thumb")
-    Box(Modifier.size(54.dp, 34.dp).clip(CircleShape).background(track), Alignment.CenterStart) {
+    val track by animateColorAsState(if (!on) c.surfaceContainerHighest else if (Design.material) c.primary else c.primaryContainer, Motion.fade(), label = "track")
+    val thumb by animateColorAsState(if (!on) c.outline else if (Design.material) c.onPrimary else Ink, Motion.fade(), label = "thumb")
+    Box(Modifier.size(54.dp, 34.dp).slab(CircleShape, track), Alignment.CenterStart) {
         Box(Modifier.offset(x = x).size(size).clip(CircleShape).background(thumb), Alignment.Center) {
-            if (on) Glyph(R.drawable.ic_check, tint = c.primary, size = 18.dp)
+            if (on) Glyph(R.drawable.ic_check, tint = if (Design.material) c.primary else c.primaryContainer, size = 18.dp)
         }
     }
 }
 
 @Composable
-fun Chip(text: String, chosen: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+fun Chip(text: String, chosen: Boolean, modifier: Modifier = Modifier, side: Dp = 18.dp, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
-    val color by animateColorAsState(if (chosen) c.primary else c.surfaceContainerHighest, Motion.fade(), label = "chip")
-    // what is chosen becomes rounder, as in the button groups of Material 3
-    val corner by animateDpAsState(LocalForm.current.corner(if (chosen) 24 else 14), Motion.move(), label = "corner")
+    val calm = Design.material
+    val back = if (calm) { if (chosen) c.primary else c.surfaceContainerHighest } else if (chosen) c.primaryContainer else c.surfaceContainer
+    val color by animateColorAsState(back, Motion.fade(), label = "chip")
+    val corner by animateDpAsState(LocalForm.current.corner(if (calm && !chosen) 14 else 24), Motion.move(), label = "corner")
     Box(
-        modifier.springy(source).clip(androidx.compose.foundation.shape.RoundedCornerShape(corner.coerceAtLeast(0.dp))).background(color)
+        modifier.springy(source).slab(androidx.compose.foundation.shape.RoundedCornerShape(corner.coerceAtLeast(0.dp)), color)
             .clickable(source, null, role = Role.RadioButton, onClick = onClick)
-            .defaultMinSize(minHeight = 48.dp).padding(horizontal = 18.dp),
+            .defaultMinSize(minHeight = 48.dp).padding(horizontal = side),
         Alignment.Center,
-    ) { Text(text, color = if (chosen) c.onPrimary else c.onSurface, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
+    ) { Text(text, color = if (!chosen) c.onSurface else if (calm) c.onPrimary else c.onPrimaryContainer, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
 }
 
 @Composable
@@ -188,12 +238,13 @@ fun BigButton(
 ) {
     val c = MaterialTheme.colorScheme
     val source = remember { MutableInteractionSource() }
-    val back = if (!enabled) c.surfaceContainerHigh else if (quiet) c.secondaryContainer else c.primary
-    val ink = if (!enabled) c.outline else if (quiet) c.onSecondaryContainer else c.onPrimary
+    val calm = Design.material
+    val back = if (!enabled) c.surfaceContainerHigh else if (quiet) { if (calm) c.secondaryContainer else c.surfaceContainer } else if (calm) c.primary else c.inverseSurface
+    val ink = if (!enabled) c.outline else if (quiet) { if (calm) c.onSecondaryContainer else c.onSurface } else if (calm) c.onPrimary else c.inverseOnSurface
     Row(
-        modifier.springy(source).clip(LocalForm.current.shape(24)).background(back)
+        modifier.springy(source).slab(LocalForm.current.shape(if (calm) 24 else 30), back)
             .clickable(source, null, enabled, role = Role.Button, onClick = onClick)
-            .heightIn(min = 60.dp).padding(horizontal = 22.dp),
+            .heightIn(min = 60.dp).padding(horizontal = 14.dp),
         Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         Alignment.CenterVertically,
     ) {
@@ -206,7 +257,7 @@ fun BigButton(
 @Composable
 fun Tile(
     modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.surfaceContainer,
+    color: Color = MaterialTheme.colorScheme.let { if (!Design.material && it.background.luminance() > 0.4f) it.secondaryContainer else it.surfaceContainer },
     shape: Shape = LocalForm.current.shape(28),
     padding: PaddingValues = PaddingValues(18.dp),
     onClick: (() -> Unit)? = null,
@@ -214,9 +265,9 @@ fun Tile(
 ) {
     val source = remember { MutableInteractionSource() }
     val m = if (onClick != null) {
-        modifier.springy(source).clip(shape).background(color).clickable(source, null, role = Role.Button, onClick = onClick)
+        modifier.springy(source).slab(shape, color).clickable(source, null, role = Role.Button, onClick = onClick)
     } else {
-        modifier.clip(shape).background(color)
+        modifier.slab(shape, color)
     }
     Column(m.padding(padding), content = content)
 }
@@ -246,7 +297,7 @@ fun Field(
         cursorBrush = SolidColor(c.primary),
         decorationBox = { inner ->
             Row(
-                Modifier.clip(LocalForm.current.shape(22)).background(c.surfaceContainerHigh).heightIn(min = 58.dp).padding(horizontal = 18.dp, vertical = 14.dp),
+                Modifier.slab(LocalForm.current.shape(if (Design.material) 22 else 28), if (Design.material) c.surfaceContainerHigh else c.surfaceContainer).heightIn(min = 58.dp).padding(horizontal = 18.dp, vertical = 14.dp),
                 Arrangement.spacedBy(12.dp),
                 if (lines == 1) Alignment.CenterVertically else Alignment.Top,
             ) {

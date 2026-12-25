@@ -1,5 +1,6 @@
 package org.pyfold.yolovpn
 
+import org.pyfold.yolovpn.design.slab
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
@@ -63,7 +64,7 @@ fun XrayScreen(ui: Ui, onClear: () -> Unit, onBlock: (String, Boolean) -> Unit) 
             val (uid, flows) = groups[i]
             val app = apps[uid]?.firstOrNull()
             val opened = open == uid
-            Column(Modifier.fillMaxWidth().animateItem().clip(LocalForm.current.shape(28)).background(c.surfaceContainer).animateContentSize(Motion.move())) {
+            Column(Modifier.fillMaxWidth().animateItem().slab(LocalForm.current.shape(28), c.surfaceContainer).animateContentSize(Motion.move())) {
                 Line(
                     app?.title ?: if (uid < 0) "Неизвестно" else "Система",
                     text = plural(flows.size, "адрес", "адреса", "адресов") + " · " + bytes(flows.sumOf { it.up + it.down }),
@@ -71,7 +72,7 @@ fun XrayScreen(ui: Ui, onClear: () -> Unit, onBlock: (String, Boolean) -> Unit) 
                     onClick = { open = if (opened) null else uid },
                 ) {
                     val stopped = flows.count { it.blocked }
-                    if (stopped > 0) Text("$stopped", Modifier.clip(CircleShape).background(c.errorContainer).padding(horizontal = 12.dp, vertical = 5.dp), color = c.onErrorContainer, style = MaterialTheme.typography.labelLarge)
+                    if (stopped > 0) Text("$stopped", Modifier.slab(CircleShape, c.errorContainer).padding(horizontal = 12.dp, vertical = 5.dp), color = c.onErrorContainer, style = MaterialTheme.typography.labelLarge)
                 }
                 if (opened) for (f in flows.sortedByDescending { it.last }.take(40)) FlowLine(f, onBlock)
             }

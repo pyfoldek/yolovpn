@@ -1,5 +1,8 @@
 package org.pyfold.yolovpn
 
+import org.pyfold.yolovpn.design.Wall
+import org.pyfold.yolovpn.design.slab
+import org.pyfold.yolovpn.design.DockPaint
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -122,7 +125,7 @@ fun Screens(ui: Ui, model: Model, pending: String?, imported: () -> Unit, outsid
             enter = slideInVertically(Motion.move()) { -it * 2 } + fadeIn(),
             exit = scaleOut(Motion.move(), 0.9f) + fadeOut(),
         ) {
-            Box(Modifier.clip(LocalForm.current.shape(24)).background(MaterialTheme.colorScheme.inverseSurface).padding(horizontal = 22.dp, vertical = 16.dp)) {
+            Box(Modifier.slab(LocalForm.current.shape(24), MaterialTheme.colorScheme.inverseSurface).padding(horizontal = 22.dp, vertical = 16.dp)) {
                 Text(said, color = MaterialTheme.colorScheme.inverseOnSurface, style = MaterialTheme.typography.titleSmall)
             }
         }
@@ -157,17 +160,17 @@ fun Frame(content: @Composable androidx.compose.foundation.layout.BoxScope.() ->
 fun Dock(tab: Tab, onTab: (Tab) -> Unit) {
     val c = MaterialTheme.colorScheme
     Row(
-        Modifier.navigationBarsPadding().padding(bottom = 12.dp).clip(CircleShape).background(c.surfaceContainerHigh).padding(7.dp),
+        Modifier.navigationBarsPadding().padding(bottom = 12.dp).slab(CircleShape, DockPaint.back).padding(7.dp),
         Arrangement.spacedBy(4.dp),
         Alignment.CenterVertically,
     ) {
         for (t in Tab.entries) {
             val on = t == tab
             val source = remember { MutableInteractionSource() }
-            val back by animateColorAsState(if (on) c.primary else c.surfaceContainerHigh, Motion.fade(), label = "back")
-            val ink by animateColorAsState(if (on) c.onPrimary else c.onSurfaceVariant, Motion.fade(), label = "ink")
+            val back by animateColorAsState(if (on) DockPaint.chosen else DockPaint.rest, Motion.fade(), label = "back")
+            val ink by animateColorAsState(DockPaint.ink(on), Motion.fade(), label = "ink")
             Row(
-                Modifier.springy(source, 0.92f).clip(CircleShape).background(back)
+                Modifier.springy(source, 0.92f).slab(CircleShape, back)
                     .clickable(source, null, role = Role.Tab, onClickLabel = t.title) { onTab(t) }
                     .height(56.dp).padding(horizontal = 18.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -183,7 +186,7 @@ fun Dock(tab: Tab, onTab: (Tab) -> Unit) {
 
 /** A list under a large title. */
 @Composable
-fun Page(title: String, back: (() -> Unit)? = null, actions: @Composable () -> Unit = {}, content: LazyListScope.() -> Unit) {
+fun Page(title: String, back: (() -> Unit)? = null, actions: @Composable () -> Unit = {}, content: LazyListScope.() -> Unit) = Wall(title) {
     val bars = WindowInsets.safeDrawing.asPaddingValues()
     val form = LocalForm.current
     LazyColumn(

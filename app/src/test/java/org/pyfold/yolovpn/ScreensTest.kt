@@ -78,7 +78,7 @@ class ScreensTest {
         override fun icon(name: String) = Unit
     }
 
-    private fun shoot(name: String, look: Look = Look(), dark: Boolean = true, tab: Tab? = null, content: @Composable () -> Unit) {
+    private fun shoot(name: String, look: Look = Look(), dark: Boolean = System.getenv("LIGHT") == null, tab: Tab? = null, content: @Composable () -> Unit) {
         rule.mainClock.autoAdvance = false
         rule.setContent {
             LookTheme(look, dark) {
